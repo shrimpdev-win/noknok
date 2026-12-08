@@ -1,0 +1,26 @@
+#screen {position:fixed;inset:0;overflow:hidden;cursor:crosshair;touch-action:none}
+#screen[data-countdown] {cursor:default}
+#shade {position:absolute;inset:0;background:#09101468;pointer-events:none}
+#box,#previous-outline {position:absolute;outline:2px solid #f9f8f5;outline-offset:-2px;pointer-events:none}
+#box {box-shadow:0 0 0 16000px #09101468}
+#measure,#hint,#message {color:#fff;background:#252825;padding:4px 9px;border-radius:6px;font-size:12px}
+#measure {position:absolute;left:0;top:100%;margin-top:3px;white-space:nowrap;max-width:95vw;overflow:hidden;text-overflow:ellipsis}
+#box.near-bottom #measure {top:auto;bottom:0}
+#previous-outline {outline-style:dashed}
+#tools {position:absolute;top:16px;left:50%;transform:translateX(-50%);padding:5px;gap:3px;border-radius:12px;cursor:default;max-width:calc(100% - 12px);flex-wrap:wrap;justify-content:center;transition:opacity 120ms ease}
+#tools.dragging {pointer-events:none;opacity:.25}
+@media (prefers-reduced-motion:reduce) {#tools {transition:none}}
+.segment {display:flex;background:var(--soft);border-radius:8px}
+.segment button[aria-pressed=true] {background:var(--primary);color:var(--on)}
+.segment button.audio-locked {opacity:.42;color:var(--muted);cursor:not-allowed}
+.segment button.audio-locked:hover {background:transparent}
+#mic[aria-pressed=true],#system-audio[aria-pressed=true] {background:var(--primary);color:var(--on)}
+kbd {font:inherit;font-size:11px;color:var(--muted);padding:1px 4px;border:1px solid var(--line);border-radius:4px}
+#hint,#message {position:absolute;left:50%;transform:translateX(-50%);bottom:20px;pointer-events:none}
+#message {bottom:58px}
+#without-mic {margin-left:6px;color:var(--ink);background:var(--surface);pointer-events:auto}
+#countdown {position:absolute;transform:translate(-50%,-50%);pointer-events:none;display:flex;flex-direction:column;align-items:center;gap:6px;padding:16px 26px 14px;border-radius:18px;background:rgb(22 22 20 / 84%);color:#fff;border:1px solid rgb(255 255 255 / 18%);box-shadow:0 12px 32px rgb(0 0 0 / 45%)}
+#countdown-num {font-size:64px;line-height:1;font-weight:750;letter-spacing:-.02em}
+.countdown-cancel {display:inline-flex;align-items:center;gap:5px;font-size:12px;color:rgb(255 255 255 / 86%)}
+.countdown-cancel kbd {color:#fff;border-color:rgb(255 255 255 / 35%);background:rgb(255 255 255 / 12%)}
+

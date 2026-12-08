@@ -1,0 +1,273 @@
+mod commands;
+mod hotkeys;
+mod i18n;
+mod logger;
+mod native;
+mod output;
+mod recording;
+mod settings_store;
+mod state;
+mod tray;
+mod windows;
+use tauri::Manager;
+
+fn known_folder(id: &::windows::core::GUID) -> Option<std::path::PathBuf> {
+    use ::windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    };
+    use std::os::windows::ffi::OsStringExt;
+    unsafe {
+        let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(raw.as_wide()));
+        CoTaskMemFree(Some(raw.0.cast()));
+        path.is_absolute().then_some(path)
+    }
+}
+
+fn env_abs_dir(var: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+fn is_real_dir(p: &std::path::Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    p.symlink_metadata().is_ok_and(|m| {
+        m.is_dir()
+            && !m.file_type().is_symlink()
+            && (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+    })
+}
+
+fn is_orphan_roaming_temp(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "settings.tmp"
+        || (lower.starts_with("settings.") && lower.ends_with(".tmp"))
+        || (lower.starts_with(".noknok-") && lower.ends_with(".json"))
+}
+
+fn cleanup_dirs(local_base: Option<&std::path::Path>, roaming_base: Option<&std::path::Path>) {
+    if let Some(local) = local_base {
+        let app_local = local.join("win.shrimpdev.noknok");
+        if is_real_dir(&app_local) {
+            for sub in ["last", "recovery", "logs", "EBWebView"] {
+                let target = app_local.join(sub);
+                if is_real_dir(&target) {
+                    let _ = std::fs::remove_dir_all(&target);
+                }
+            }
+            let _ = std::fs::remove_dir(&app_local);
+        }
+
+        let legacy_local = local.join("Noknok");
+        if is_real_dir(&legacy_local) {
+            for sub in ["last", "recovery"] {
+                let target = legacy_local.join(sub);
+                if is_real_dir(&target) {
+                    let _ = std::fs::remove_dir_all(&target);
+                }
+            }
+            let _ = std::fs::remove_dir(&legacy_local);
+        }
+    }
+
+    if let Some(roaming) = roaming_base {
+        let app_roaming = roaming.join("win.shrimpdev.noknok");
+        if is_real_dir(&app_roaming) {
+            if let Ok(entries) = std::fs::read_dir(&app_roaming) {
+                for entry in entries.flatten() {
+                    let file_name = entry.file_name();
+                    let Some(name) = file_name.to_str() else {
+                        continue;
+                    };
+                    if is_orphan_roaming_temp(name)
+                        && entry.file_type().is_ok_and(|ft| ft.is_file())
+                    {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn uninstall_cleanup() {
+    use ::windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_RoamingAppData};
+    let _ = settings_store::autostart(false);
+    let local = known_folder(&FOLDERID_LocalAppData).or_else(|| env_abs_dir("LOCALAPPDATA"));
+    let roaming = known_folder(&FOLDERID_RoamingAppData).or_else(|| env_abs_dir("APPDATA"));
+    cleanup_dirs(local.as_deref(), roaming.as_deref());
+}
+
+pub fn run() {
+    if std::env::args().any(|a| a == "--uninstall-cleanup") {
+        uninstall_cleanup();
+        std::process::exit(0);
+    }
+    logger::init();
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Err(e) = windows::bring_pill_front(app) {
+                log::warn!("single-instance bring front: {e}");
+            }
+        }))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            windows::mark_main_thread();
+            let handle = app.handle();
+            let shell = state::Shell::new();
+            let autostart = shell.session.lock().view.settings.autostart;
+            settings_store::sync_autostart(autostart);
+            let initial_monitors = match windows::monitors(handle) {
+                Ok(list) => list,
+                Err(e) => {
+                    log::warn!("initial monitor enumeration failed: {e}");
+                    Vec::new()
+                }
+            };
+            if initial_monitors.is_empty() {
+                shell
+                    .relayout_dirty
+                    .store(true, std::sync::atomic::Ordering::Release);
+                shell
+                    .monitors_dirty
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            shell.session.lock().view.monitors = initial_monitors;
+            app.manage(shell);
+            windows::init_pill(handle)?;
+            tray::init(handle)?;
+            hotkeys::register(handle, &state::snapshot(handle).settings.hotkeys)?;
+            state::publish(handle);
+            let bg = handle.clone();
+            std::thread::spawn(move || {
+                nk_output::files::clear_last();
+                if let Some(item) = nk_output::files::scan_recovery() {
+                    let shell = bg.state::<state::Shell>();
+                    let mut s = shell.session.lock();
+                    if s.view.recovery.is_none() {
+                        s.view.recovery = Some(item);
+                        drop(s);
+                        state::publish(&bg);
+                    }
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_state,
+            commands::set_settings,
+            commands::start_select,
+            commands::cancel_select,
+            commands::confirm_select,
+            commands::start_previous,
+            commands::start_fullscreen,
+            commands::toggle_pause,
+            commands::stop_recording,
+            commands::cancel_recording,
+            commands::window_at,
+            commands::copy_clip,
+            commands::open_clip,
+            commands::reveal_clip,
+            commands::drag_clip,
+            commands::cancel_export,
+            commands::trim_clip,
+            commands::save_as_mp4,
+            commands::recovery_open,
+            commands::recovery_discard,
+            commands::open_settings,
+            commands::open_trim,
+            commands::pick_save_dir,
+            commands::pill_layout,
+            commands::pill_input_focus,
+            commands::pill_tray_hide,
+            commands::hud_layout,
+            commands::mic_meter,
+            commands::pause_hotkeys,
+            commands::quit
+        ])
+        .build(tauri::generate_context!());
+    match app {
+        Ok(app) => {
+            app.run(|_app, event| {
+                if let tauri::RunEvent::Exit = event {
+                    nk_output::files::clear_last();
+                }
+            });
+        }
+        Err(e) => {
+            log::error!("녹녹 시작 실패: {e}");
+            eprintln!("녹녹 시작 실패: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_dirs_recursively_removes_caches_and_orphan_temps_only() {
+        let base = std::env::temp_dir().join(format!(
+            "noknok-uninstall-cleanup-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let local = base.join("local");
+        let roaming = base.join("roaming");
+
+        let app_local = local.join("win.shrimpdev.noknok");
+        std::fs::create_dir_all(app_local.join("last").join("42")).unwrap();
+        std::fs::write(app_local.join("last").join("42").join("capture.mp4"), b"raw").unwrap();
+        std::fs::create_dir_all(app_local.join("recovery").join("20260101-120000")).unwrap();
+        std::fs::write(
+            app_local
+                .join("recovery")
+                .join("20260101-120000")
+                .join("capture.mp4"),
+            b"rec",
+        )
+        .unwrap();
+        std::fs::create_dir_all(app_local.join("logs")).unwrap();
+        std::fs::write(app_local.join("logs").join("noknok.log"), b"log").unwrap();
+        std::fs::create_dir_all(app_local.join("EBWebView").join("Default").join("Cache")).unwrap();
+        std::fs::write(
+            app_local
+                .join("EBWebView")
+                .join("Default")
+                .join("Cache")
+                .join("data"),
+            b"cache",
+        )
+        .unwrap();
+
+        let legacy_local = local.join("Noknok");
+        std::fs::create_dir_all(legacy_local.join("last").join("1")).unwrap();
+        std::fs::create_dir_all(legacy_local.join("recovery").join("20250101-000000")).unwrap();
+        std::fs::write(legacy_local.join("last").join("1").join("capture.mp4"), b"old").unwrap();
+
+        let app_roaming = roaming.join("win.shrimpdev.noknok");
+        std::fs::create_dir_all(&app_roaming).unwrap();
+        std::fs::write(app_roaming.join("settings.json"), b"{}").unwrap();
+        std::fs::write(app_roaming.join("settings.json.bak"), b"{}").unwrap();
+        std::fs::write(app_roaming.join("settings.tmp"), b"tmp").unwrap();
+        std::fs::write(app_roaming.join("settings.1234.1.tmp"), b"tmp2").unwrap();
+        std::fs::write(app_roaming.join(".noknok-mig-abc.json"), b"mig").unwrap();
+
+        cleanup_dirs(Some(&local), Some(&roaming));
+
+        assert!(!app_local.exists());
+        assert!(!legacy_local.exists());
+        assert!(app_roaming.join("settings.json").exists());
+        assert!(app_roaming.join("settings.json.bak").exists());
+        assert!(!app_roaming.join("settings.tmp").exists());
+        assert!(!app_roaming.join("settings.1234.1.tmp").exists());
+        assert!(!app_roaming.join(".noknok-mig-abc.json").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

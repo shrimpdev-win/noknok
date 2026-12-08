@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "panels",
+  "description": "Window close permission for settings and trim panels",
+  "windows": ["settings", "trim"],
+  "permissions": [
+    "core:window:allow-close"
+  ]
+}

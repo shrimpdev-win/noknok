@@ -1,0 +1,3 @@
+# Low-memory machine: limit parallel rustc jobs.
+[build]
+jobs = 4

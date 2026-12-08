@@ -1,0 +1,11 @@
+.content {padding-inline:18px;scrollbar-gutter:stable}
+#directory {max-width:68%;display:block;text-align:right;line-height:34px}
+#hotkeys button,#directory {background:var(--soft)}
+#hotkeys button[aria-pressed=true] {outline:2px solid var(--ink)}
+.section-row {margin:14px 0 4px}
+.section-row .section {margin:0}
+#reset-hotkeys {min-height:26px;padding:0 8px;font-size:12px;color:var(--muted)}
+#reset-hotkeys:hover {color:var(--ink)}
+#status,#conflicts {margin:6px 0}
+#status {position:sticky;top:6px;z-index:5;border:1px solid var(--line);box-shadow:var(--shadow)}
+

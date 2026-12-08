@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Noknok",
+  "mainBinaryName": "noknok",
+  "version": "0.1.2",
+  "identifier": "win.shrimpdev.noknok",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPLOCALDATA/last/**"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "publisher": "shrimpdev",
+    "copyright": "Copyright © 2026 shrimpdev",
+    "license": "GPL-3.0-only",
+    "licenseFile": "../THIRD_PARTY_LICENSES.txt",
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../THIRD_PARTY_LICENSES.txt": "THIRD_PARTY_LICENSES.txt"
+    },
+    "category": "Video",
+    "shortDescription": "Offline Windows screen recorder for GIF, WebP, and MP4",
+    "longDescription": "Noknok records any region, window, or monitor as GIF, WebP, or MP4 completely offline. Recordings save automatically when you stop, with instant 0.01s trimming and recording controls kept out of capture.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": { "type": "skip" },
+      "nsis": {
+        "installMode": "perMachine",
+        "languages": ["English", "Korean", "Japanese", "SimpChinese"],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "windows/installer-sidebar.bmp",
+        "headerImage": "windows/installer-header.bmp",
+        "uninstallerHeaderImage": "windows/installer-header.bmp",
+        "installerHooks": "installer-languages.nsh"
+      },
+      "wix": {
+        "language": ["ko-KR", "en-US", "ja-JP", "zh-CN"],
+        "bannerPath": "windows/wix-banner.bmp",
+        "dialogImagePath": "windows/wix-dialog.bmp",
+        "fragmentPaths": ["wix/cleanup.wxs"],
+        "componentRefs": ["NoknokUninstallCleanup"]
+      }
+    }
+  }
+}

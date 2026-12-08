@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "dragging",
+  "description": "Window dragging for Noknok bar, HUD, and panels",
+  "windows": ["pill", "hud-*", "settings", "trim"],
+  "permissions": [
+    "core:window:allow-start-dragging"
+  ]
+}

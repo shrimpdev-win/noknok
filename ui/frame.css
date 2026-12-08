@@ -1,0 +1,3 @@
+#frame {position:fixed;inset:0;pointer-events:none;border:2px solid var(--rec);background:transparent}
+#frame[data-paused] {border-color:var(--muted);border-style:dashed}
+

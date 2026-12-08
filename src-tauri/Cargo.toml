@@ -1,0 +1,38 @@
+[package]
+name = "noknok"
+version = "0.1.2"
+description = "Offline Windows screen recorder for GIF, WebP, and MP4"
+authors = ["shrimpdev <shrimpdev001@gmail.com>"]
+license = "GPL-3.0-only"
+homepage = "https://shrimpdev.win/en/programs/noknok/"
+repository = "https://github.com/shrimpdev-win/noknok"
+edition = "2021"
+
+[lib]
+name = "noknok_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
+nk-types.workspace = true
+nk-rec.workspace = true
+nk-output.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+log.workspace = true
+windows = { workspace = true, features = [
+  "Win32_Globalization",
+  "Win32_Graphics_Dwm",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_Security",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

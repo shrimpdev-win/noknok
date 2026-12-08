@@ -1,0 +1,24 @@
+html,body {overflow:hidden}
+#hud {width:max-content;padding:6px}
+#hud .surface {box-shadow:0 1px 4px rgb(0 0 0 / 16%)}
+:root[data-dark] #hud .surface {box-shadow:0 1px 4px rgb(0 0 0 / 40%)}
+#bar {border-radius:12px;padding:2px 6px 2px 4px;gap:4px;min-height:40px}
+.grip {align-self:stretch;width:12px;cursor:move;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.grip::before {content:"";width:4px;height:12px;border-inline:1.5px solid var(--muted);opacity:.45}
+#bar button {padding:0 8px;min-height:30px;border-radius:7px;gap:5px;background:color-mix(in srgb,var(--soft) 65%,transparent);transition:background-color 120ms ease}
+#bar button:hover {background:var(--soft)}
+#bar .stop-btn,#stop {color:var(--rec-text);font-weight:600;background:color-mix(in srgb,var(--rec) 12%,transparent)}
+#bar .stop-btn:hover,#stop:hover {background:color-mix(in srgb,var(--rec) 20%,transparent)}
+#stop .icon {width:13px;height:13px;fill:currentColor}
+#bar #cancel {color:var(--muted);background:transparent}
+#bar #cancel:hover {color:var(--ink);background:var(--soft)}
+#bar .meter+.sep {margin-left:4px}
+#bar,#bar button,#clock,#inline-paused,#paused,#hint {white-space:nowrap}
+#clock {min-width:38px}.sep {color:var(--muted)}
+#hud[data-paused] .dot {background:var(--muted)}
+#hud[data-paused] .meter {opacity:.4}
+.tag {font-size:11px;background:var(--surface);color:var(--muted);border-radius:5px;padding:2px 6px;margin-top:2px}
+.tag.warn {border:1px solid var(--line);box-shadow:0 1px 4px rgb(0 0 0 / 14%);color:var(--rec-text);width:fit-content;max-width:360px}
+:root[data-dark] .tag.warn {box-shadow:0 1px 4px rgb(0 0 0 / 38%)}
+#paused {color:var(--ink)}
+

@@ -1,0 +1,27 @@
+# Dependencies & build artifacts
+node_modules/
+target/
+dist/
+output/
+src-tauri/gen/
+
+# Editor & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# QA, tests & logs
+qa-artifacts/
+test-results/
+playwright-report/
+*.log
+
+# Local environment & signing secrets
+.env
+.env.*
+*.pfx
+*.p12
+*.key

@@ -1,0 +1,37 @@
+[package]
+name = "nk-output"
+version = "0.1.2"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/shrimpdev-win/noknok"
+
+[dependencies]
+nk-types.workspace = true
+serde_json.workspace = true
+log.workspace = true
+windows-core.workspace = true
+gif = "0.14"
+webp-animation = { version = "0.10", features = ["static"] }
+color_quant = "1"
+png = "0.18"
+tempfile = "3"
+windows = { workspace = true, features = [
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Ole",
+  "Win32_System_Memory",
+  "Win32_System_DataExchange",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
+  "Win32_System_Variant",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Storage_FileSystem",
+  "Win32_Security",
+  "Win32_Graphics_Gdi",
+] }

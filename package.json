@@ -1,0 +1,22 @@
+{
+  "name": "noknok",
+  "private": true,
+  "version": "0.1.2",
+  "description": "Offline Windows screen recorder for GIF, WebP, and MP4 with instant trim and save",
+  "license": "GPL-3.0-only",
+  "homepage": "https://shrimpdev.win/en/programs/noknok/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shrimpdev-win/noknok.git"
+  },
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:installer-art": "node scripts/build-installer-art.mjs",
+    "check:ui": "node scripts/check-ui.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

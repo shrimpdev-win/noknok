@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="NoknokUninstallCleanup" Guid="7E5D8B1A-4C93-4F2B-9A61-3D2C8E1B4F90">
+        <CreateFolder />
+      </Component>
+    </DirectoryRef>
+
+    <CustomAction
+      Id="NoknokUninstallCleanupAction"
+      FileKey="Path"
+      ExeCommand="--uninstall-cleanup"
+      Execute="deferred"
+      Impersonate="yes"
+      Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="NoknokUninstallCleanupAction" Before="RemoveFiles">Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

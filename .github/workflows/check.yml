@@ -1,0 +1,53 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: UI, Clippy & Rust Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify UI syntax, DOM bindings & i18n keys
+        run: node scripts/check-ui.mjs
+
+      - name: Verify THIRD_PARTY_LICENSES.txt formatting
+        shell: pwsh
+        run: |
+          $tpl = Get-Content -Raw THIRD_PARTY_LICENSES.txt
+          $nonAscii = ([regex]::Matches($tpl, '[^\x00-\x7F]')).Count
+          $braces = ([regex]::Matches($tpl, '[{}]')).Count
+          if ($nonAscii -gt 0 -or $braces -gt 0) {
+            throw "THIRD_PARTY_LICENSES.txt must stay pure ASCII with zero braces (nonAscii=$nonAscii, braces=$braces)"
+          }
+
+      - name: Cargo clippy (workspace, warnings denied)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Cargo test (workspace)
+        run: cargo test --workspace

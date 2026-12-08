@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["src-tauri", "crates/nk-types", "crates/nk-rec", "crates/nk-output"]
+
+# Shared workspace dependency versions. Crates add extra `windows` features in their own Cargo.toml
+# with `windows = { workspace = true, features = [...] }` (features are additive).
+[workspace.dependencies]
+nk-types = { path = "crates/nk-types" }
+nk-rec = { path = "crates/nk-rec" }
+nk-output = { path = "crates/nk-output" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+parking_lot = "0.12"
+log = "0.4"
+windows = { version = "0.62", features = ["Win32_Foundation"] }
+windows-core = "0.62"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+
+[profile.dev]
+debug = 1
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 2
