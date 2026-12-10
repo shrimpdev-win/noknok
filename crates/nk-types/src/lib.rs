@@ -40,14 +40,22 @@ pub struct WindowHit {
 
 /// What to record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Target {
     /// Dragged region. `rect` must lie inside the monitor's rect.
     Region { monitor_id: String, rect: Rect },
     /// A single window: capture ONLY that window's content (WGC window capture),
     /// so overlapping windows never appear in the result.
-    Window { hwnd: i64, rect: Rect, title: String },
-    /// Whole monitor (Ctrl+Shift+F, monitor under the cursor).
+    Window {
+        hwnd: i64,
+        rect: Rect,
+        title: String,
+    },
+    /// Whole monitor (monitor under the cursor).
     Monitor { monitor_id: String, rect: Rect },
 }
 
@@ -61,7 +69,7 @@ pub enum Format {
     Mp4,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum HideMode {
     /// Floating pill bottom-right (default).
@@ -69,30 +77,59 @@ pub enum HideMode {
     None,
     /// No pill; tray icon only.
     Tray,
-    /// Pill docked to a screen edge, 5px strip, slides out within 32px.
-    Edge,
+}
+
+impl<'de> Deserialize<'de> for HideMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct HideModeVisitor;
+
+        impl serde::de::Visitor<'_> for HideModeVisitor {
+            type Value = HideMode;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a hide mode (\"none\" or \"tray\")")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    // Legacy "edge" settings safely fall back to floating pill (`None`).
+                    "none" | "edge" => Ok(HideMode::None),
+                    "tray" => Ok(HideMode::Tray),
+                    other => Err(E::unknown_variant(other, &["none", "tray"])),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(HideModeVisitor)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Hotkeys {
-    /// Region/window select, also stops while recording. Default "Ctrl+Shift+R".
+    /// Region/window select, also stops while recording. Default "Alt+Shift+R".
     pub select: String,
-    /// Previous region again. Default "Ctrl+Shift+E".
+    /// Previous region again. Default "" (unbound).
     pub previous: String,
-    /// Monitor under cursor. Default "Ctrl+Shift+F".
+    /// Monitor under cursor. Default "" (unbound).
     pub fullscreen: String,
-    /// Pause / resume. Default "Ctrl+Shift+P".
+    /// Pause / resume. Default "Alt+Shift+P".
     pub pause: String,
 }
 
 impl Default for Hotkeys {
     fn default() -> Self {
         Self {
-            select: "Ctrl+Shift+R".into(),
-            previous: "Ctrl+Shift+E".into(),
-            fullscreen: "Ctrl+Shift+F".into(),
-            pause: "Ctrl+Shift+P".into(),
+            select: "Alt+Shift+R".into(),
+            previous: String::new(),
+            fullscreen: String::new(),
+            pause: "Alt+Shift+P".into(),
         }
     }
 }
@@ -104,15 +141,15 @@ pub struct Settings {
     pub format: Format,
     /// None = no target. 1MB = 1,000,000 B.
     pub target_bytes: Option<u64>,
-    pub gif_fps: u32,   // 10 | 15 | 24
-    pub mp4_fps: u32,   // 30 | 60
-    pub cursor: bool,   // default true
-    pub click_highlight: bool, // default false
-    pub mic: bool,      // default false
-    pub system_audio: bool, // default false
-    pub auto_copy: bool, // default false (D2)
-    pub half_size: bool, // P1 quality: false = original
-    pub countdown: bool, // P1: 3s countdown, default false
+    pub gif_fps: u32,              // 10 | 15 | 24
+    pub mp4_fps: u32,              // 30 | 60
+    pub cursor: bool,              // default true
+    pub click_highlight: bool,     // default false
+    pub mic: bool,                 // default false
+    pub system_audio: bool,        // default false
+    pub auto_copy: bool,           // default false (D2)
+    pub half_size: bool,           // P1 quality: false = original
+    pub countdown: bool,           // P1: 3s countdown, default false
     pub save_dir: Option<PathBuf>, // None = Videos\녹녹
     pub hide_mode: HideMode,
     pub always_on_top: bool, // default true
@@ -325,4 +362,32 @@ pub type AppResult<T> = Result<T, String>;
 
 fn default_language() -> String {
     "system".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::de::value::{Error as DeError, StrDeserializer};
+    use serde::de::IntoDeserializer;
+
+    #[test]
+    fn default_hotkeys_match_contract() {
+        let keys = Hotkeys::default();
+        assert_eq!(keys.select, "Alt+Shift+R");
+        assert_eq!(keys.previous, "");
+        assert_eq!(keys.fullscreen, "");
+        assert_eq!(keys.pause, "Alt+Shift+P");
+    }
+
+    #[test]
+    fn hide_mode_deserialize_maps_legacy_edge_to_none_and_rejects_invalid() {
+        let parse = |s: &str| {
+            let de: StrDeserializer<'_, DeError> = s.into_deserializer();
+            HideMode::deserialize(de)
+        };
+        assert_eq!(parse("none"), Ok(HideMode::None));
+        assert_eq!(parse("tray"), Ok(HideMode::Tray));
+        assert_eq!(parse("edge"), Ok(HideMode::None));
+        assert!(parse("invalid").is_err());
+    }
 }

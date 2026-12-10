@@ -18,9 +18,7 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, RECT},
         Graphics::{
-            Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
-            Direct3D11::*,
-            Dxgi::Common::*,
+            Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, Direct3D11::*, Dxgi::Common::*,
         },
         Media::MediaFoundation::*,
     },
@@ -477,8 +475,10 @@ impl<T> SlotPool<T> {
                 .is_ok()
             {
                 self.cursor = (idx + 1) % len;
-                let guard =
-                    SlotLeaseGuard::new(Arc::clone(&self.slots[idx].in_use), Arc::clone(&self.epoch));
+                let guard = SlotLeaseGuard::new(
+                    Arc::clone(&self.slots[idx].in_use),
+                    Arc::clone(&self.epoch),
+                );
                 return Some((idx, guard));
             }
         }
@@ -895,7 +895,9 @@ impl Cpu {
             let cap_w = cap.w as usize;
             let cap_h = cap.h as usize;
             let pitch = mapped.RowPitch as usize;
-            let row_bytes = cap_w.checked_mul(4).ok_or_else(|| bad("프레임 너비 초과"))?;
+            let row_bytes = cap_w
+                .checked_mul(4)
+                .ok_or_else(|| bad("프레임 너비 초과"))?;
             let total_src = pitch
                 .checked_mul(cap_h)
                 .ok_or_else(|| bad("프레임 버퍼 크기 초과"))?;
@@ -1089,10 +1091,23 @@ mod tests {
     }
 
     #[test]
+    fn click_overlay_hlsl_compiles_with_d3dcompile() {
+        let vs = compile_shader(CLICK_OVERLAY_HLSL, s!("vs_main"), s!("vs_4_0"))
+            .expect("CLICK_OVERLAY_HLSL vs_main must compile");
+        let ps = compile_shader(CLICK_OVERLAY_HLSL, s!("ps_main"), s!("ps_4_0"))
+            .expect("CLICK_OVERLAY_HLSL ps_main must compile");
+        assert!(vs.len() >= 4 && &vs[..4] == b"DXBC");
+        assert!(ps.len() >= 4 && &ps[..4] == b"DXBC");
+    }
+
+    #[test]
     fn click_backup_box_clamps_corners_and_bounds() {
         assert_eq!(click_backup_box(100, 100, 640, 360), Some((76, 76, 49, 49)));
         assert_eq!(click_backup_box(2, 2, 641, 361), Some((0, 0, 27, 27)));
-        assert_eq!(click_backup_box(640, 360, 641, 361), Some((616, 336, 25, 25)));
+        assert_eq!(
+            click_backup_box(640, 360, 641, 361),
+            Some((616, 336, 25, 25))
+        );
         assert_eq!(click_backup_box(-50, -50, 640, 360), None);
         assert_eq!(click_backup_box(700, 400, 640, 360), None);
         assert_eq!(click_backup_box(10, 10, 0, 0), None);

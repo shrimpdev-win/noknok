@@ -1,6 +1,6 @@
 import {statusText,t} from './shared/i18n.js';
 import {begin,action,invoke,draggable,closeWindow,$} from './shared/api.js';
-import {displayShortcut,formatShortcutError} from './shared/format.js';
+import {displayShortcut,formatShortcutError,setMiddleEllipsis} from './shared/format.js';
 import {icons} from './shared/icons.js';
 import {formatFields,soundFields,toggle,preferences} from './shared/preferences.js';
 $('#format-fields').innerHTML=formatFields;
@@ -29,7 +29,7 @@ $('#quality').onchange=async e=>{
 };
 $('#directory').onclick=()=>{if(state)action('pick_save_dir');};
 let state,editing=null,paused=false,showingHint=false,pauseQueue=Promise.resolve();
-const DEFAULT_HOTKEYS={select:'Ctrl+Shift+R',previous:'Ctrl+Shift+E',fullscreen:'Ctrl+Shift+F',pause:'Ctrl+Shift+P'};
+const DEFAULT_HOTKEYS={select:'Alt+Shift+R',previous:'',fullscreen:'',pause:'Alt+Shift+P'};
 const ALLOWED_CODES=new Set([
   'Space','PrintScreen','ArrowUp','ArrowDown','ArrowLeft','ArrowRight',
   'Insert','Delete','Home','End','PageUp','PageDown',
@@ -84,7 +84,36 @@ function showKeys(){
     b.setAttribute('aria-pressed',b.dataset.key===editing);
   }
 }
-function message(text,isHint=false){showingHint=Boolean(text && isHint);statusText($('#status'),text);$('#status').hidden=!text;}
+let resetArmed=false,resetTimer=0,undoHotkeys=null,undoTimer=0;
+function message(text,isHint=false,withUndo=false){
+  showingHint=Boolean(text && isHint);
+  statusText($('#status'),text);
+  $('#status').hidden=!text;
+  if(!withUndo)hideUndo();
+}
+function hideUndo(){
+  clearTimeout(undoTimer);
+  undoTimer=0;
+  undoHotkeys=null;
+  $('#undo-hotkeys').hidden=true;
+}
+function setResetArmed(armed){
+  clearTimeout(resetTimer);
+  resetTimer=0;
+  resetArmed=armed;
+  const label=$('#reset-label');
+  const key=armed?'key.resetConfirm':'key.reset';
+  label.dataset.i18n=key;
+  label.textContent=t(key);
+  $('#reset-hotkeys').toggleAttribute('data-armed',armed);
+  if(armed)resetTimer=setTimeout(()=>setResetArmed(false),3000);
+}
+function sameHotkeys(a,b){return shortcuts.every(k=>(a?.[k] || '').toLowerCase()===(b?.[k] || '').toLowerCase());}
+function directoryTail(path){
+  const sep=Math.max(path.lastIndexOf('\\'),path.lastIndexOf('/'));
+  // Keep the last folder name (plus its separator) fully visible.
+  return Math.max(12,Math.min(32,sep>=0?path.length-sep:path.length));
+}
 function saveHotkeys(hotkeys){
   message('');
   editing=null;paused=false;showKeys();
@@ -93,9 +122,25 @@ function saveHotkeys(hotkeys){
     catch{if(!editing)await action('pause_hotkeys',{paused:false});}
   });
 }
+// Two-step restore (3 s window), then a one-click undo back to the previous shortcuts.
 $('#reset-hotkeys').onclick=()=>{
   if(!state)return;
+  if(!resetArmed){setResetArmed(true);return;}
+  setResetArmed(false);
+  const previous={...state.settings.hotkeys};
   saveHotkeys({...DEFAULT_HOTKEYS});
+  if(sameHotkeys(previous,DEFAULT_HOTKEYS)){message(()=>t('key.restored'));return;}
+  message(()=>t('key.restored'),false,true);
+  undoHotkeys=previous;
+  $('#undo-hotkeys').hidden=false;
+  clearTimeout(undoTimer);
+  undoTimer=setTimeout(()=>{if(undoHotkeys){message('');}},10000);
+};
+$('#undo-hotkeys').onclick=()=>{
+  if(!state || !undoHotkeys)return;
+  const previous=undoHotkeys;
+  hideUndo();
+  saveHotkeys(previous);
 };
 keys.onclick=e=>{if(!state)return;const key=e.target.closest('button')?.dataset.key;if(key)edit(key);};
 keys.addEventListener('focusout',e=>{if(editing && e.target?.dataset?.key===editing)edit(null);});
@@ -138,15 +183,16 @@ await begin(s=>{
   state=s;
   $('#quality').value=s.settings.halfSize?'half':'full';
   sync(s.settings);showKeys();
-  $('#directory').textContent=$('#directory').title=s.settings.saveDir || s.defaultSaveDir || t('defaultFolder');
+  const dir=s.settings.saveDir || s.defaultSaveDir || t('defaultFolder');
+  setMiddleEllipsis($('#directory'),dir,directoryTail(dir));
   const conflictText=s.hotkeyConflicts.length?t('key.conflicts',{keys:s.hotkeyConflicts.map(displayShortcut).join(', ')}):'';
   $('#conflicts').hidden=!s.hotkeyConflicts.length;
   $('#conflicts').textContent=conflictText;
   if(conflictText && !$('#status').hidden && $('#status').textContent===conflictText)message('');
 },{'app-error':e=>{
-  if(e?.scope && e.scope!=='settings')return;
-  if(['mic-missing','system-audio-missing','file-in-use'].includes(e?.code))return;
-  if(document.hidden)return;
+  if(e?.scope && e.scope!=='settings')return false;
+  if(['mic-missing','system-audio-missing','file-in-use'].includes(e?.code))return false;
+  if(document.hidden)return false;
   const formatted=e?.code==='hotkey'?formatShortcutError(e):e;
   if(e?.code==='hotkey' && !$('#conflicts').hidden){
     const text=resolvedErrorText(formatted);

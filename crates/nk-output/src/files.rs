@@ -28,7 +28,6 @@ use windows::{
         },
         System::{
             Com::CoTaskMemFree,
-            IO::DeviceIoControl,
             Ioctl::FSCTL_GET_REPARSE_POINT,
             SystemInformation::{
                 ComputerNameDnsDomain, ComputerNameDnsFullyQualified, ComputerNameDnsHostname,
@@ -38,6 +37,7 @@ use windows::{
                 COMPUTER_NAME_FORMAT,
             },
             SystemServices::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK},
+            IO::DeviceIoControl,
         },
         UI::Shell::*,
     },
@@ -94,8 +94,7 @@ fn open_reparse_handle(p: &Path) -> Option<HandleGuard> {
     if p.parent().is_some() {
         wide.pop();
         while wide.len() > 1
-            && (wide[wide.len() - 1] == u16::from(b'\\')
-                || wide[wide.len() - 1] == u16::from(b'/'))
+            && (wide[wide.len() - 1] == u16::from(b'\\') || wide[wide.len() - 1] == u16::from(b'/'))
             && wide[wide.len() - 2] != u16::from(b':')
         {
             wide.pop();
@@ -324,7 +323,10 @@ fn scrub_legacy_settings_file(old_settings: &Path, scrubbed: &[u8]) {
         log::warn!("legacy settings DLP scrub tempfile creation failed");
         return;
     };
-    if let Err(e) = tmp.write_all(scrubbed).and_then(|_| tmp.as_file().sync_all()) {
+    if let Err(e) = tmp
+        .write_all(scrubbed)
+        .and_then(|_| tmp.as_file().sync_all())
+    {
         log::warn!("legacy settings DLP scrub write failed: {e}");
         return;
     }
@@ -357,10 +359,7 @@ fn migrate_legacy_in(roaming: Option<&Path>, local: Option<&Path>) {
                         .tempfile_in(&new_dir)
                     {
                         let res = if let Some(ref clean) = scrubbed {
-                            match tmp
-                                .write_all(clean)
-                                .and_then(|_| tmp.as_file().sync_all())
-                            {
+                            match tmp.write_all(clean).and_then(|_| tmp.as_file().sync_all()) {
                                 Ok(()) => tmp
                                     .into_temp_path()
                                     .persist_noclobber(&new_settings)
@@ -436,14 +435,6 @@ pub fn default_save_dir_path(prefix: &str) -> PathBuf {
                 .map(|p| p.join("Videos"))
         });
     base.map(|b| b.join(prefix)).unwrap_or_default()
-}
-
-pub fn default_save_dir(prefix: &str) -> PathBuf {
-    let dir = default_save_dir_path(prefix);
-    if !dir.as_os_str().is_empty() {
-        let _ = fs::create_dir_all(&dir);
-    }
-    dir
 }
 
 fn is_reserved_device_name(stem: &str) -> bool {
@@ -716,8 +707,10 @@ fn is_unc_network_raw_code(err: &io::Error) -> bool {
 }
 
 fn is_unc_offline_error(err: &io::Error) -> bool {
-    matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::TimedOut)
-        || is_unc_network_raw_code(err)
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::TimedOut
+    ) || is_unc_network_raw_code(err)
 }
 
 fn is_invalid_windows_component(comp: &std::ffi::OsStr) -> bool {
@@ -956,7 +949,13 @@ pub fn scan_recovery() -> Option<RecoveryItem> {
     for (id, dir) in entries {
         let p = dir.join("capture.mp4");
         // A second instance or a scanner may still have this recording open for writing.
-        let guard = match fs::OpenOptions::new().read(true).share_mode(1).open(&p) {
+        // Allow FILE_SHARE_DELETE so normal export completion (`remove_recovery`) can
+        // delete the recovery file while startup probing holds this handle.
+        let guard = match fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
+            .open(&p)
+        {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if fs::metadata(&dir).is_ok_and(|m| !is_recent(&m)) {
@@ -1014,6 +1013,43 @@ pub fn new_recovery_path() -> AppResult<PathBuf> {
     }
     Err("복구 폴더 생성 실패".into())
 }
+fn is_transient_delete_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock
+    ) || matches!(err.raw_os_error(), Some(5 | 32 | 33 | 145))
+}
+
+fn remove_with_retry_using<F, S>(path: &Path, kind: &str, mut remove: F, mut sleep: S)
+where
+    F: FnMut(&Path) -> io::Result<()>,
+    S: FnMut(Duration),
+{
+    const RETRIES: usize = 3;
+    const DELAY: Duration = Duration::from_millis(20);
+    for attempt in 0..=RETRIES {
+        match remove(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            Err(e) if attempt < RETRIES && is_transient_delete_error(&e) => {
+                sleep(DELAY);
+            }
+            Err(e) => {
+                log::warn!("remove_recovery: failed to remove {kind} {:?}: {e}", path);
+                return;
+            }
+        }
+    }
+}
+
+fn remove_file_with_retry(path: &Path) {
+    remove_with_retry_using(path, "file", |p| fs::remove_file(p), std::thread::sleep);
+}
+
+fn remove_dir_with_retry(path: &Path) {
+    remove_with_retry_using(path, "dir", |p| fs::remove_dir(p), std::thread::sleep);
+}
+
 fn remove_recovery_in(base: &Path, raw_path: &Path) {
     let Some(dir) = raw_path.parent() else { return };
     if !base.as_os_str().is_empty()
@@ -1031,17 +1067,17 @@ fn remove_recovery_in(base: &Path, raw_path: &Path) {
                 for entry in entries.flatten() {
                     let path = entry.path();
                     if real_file(&path) {
-                        let _ = fs::remove_file(&path);
+                        remove_file_with_retry(&path);
                     }
                 }
             }
             Err(_) => {
                 for file in ["capture.mp4", "retain.mp4", "poster.png"] {
-                    let _ = fs::remove_file(dir.join(file));
+                    remove_file_with_retry(&dir.join(file));
                 }
             }
         }
-        let _ = fs::remove_dir(dir);
+        remove_dir_with_retry(dir);
     }
 }
 
@@ -1052,6 +1088,7 @@ pub fn remove_recovery(raw_path: &Path) {
 
 static LAST: Mutex<()> = Mutex::new(());
 static LAST_SEQ: AtomicU64 = AtomicU64::new(0);
+static LAST_KEEP_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn sweep_old_last(last_root: &Path, keep_name: Option<&str>) {
     if !real_dir(last_root) {
@@ -1081,13 +1118,26 @@ fn sweep_old_last(last_root: &Path, keep_name: Option<&str>) {
     }
 }
 
-fn clear_last_in(root: &Path) {
-    let _lock = LAST.lock().unwrap_or_else(|e| e.into_inner());
+fn clear_last_locked(root: &Path) {
     let last_root = root.join("last");
     sweep_old_last(&last_root, None);
     if real_dir(&last_root) {
         let _ = fs::remove_dir(&last_root);
     }
+}
+
+fn clear_last_in(root: &Path) {
+    let _lock = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    clear_last_locked(root);
+}
+
+fn clear_last_if_unused_in(root: &Path, keep_gen: &AtomicU64) -> bool {
+    let _lock = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if keep_gen.load(Ordering::Acquire) != 0 {
+        return false;
+    }
+    clear_last_locked(root);
+    true
 }
 
 pub fn clear_last() {
@@ -1098,7 +1148,19 @@ pub fn clear_last() {
     clear_last_in(&root);
 }
 
-fn keep_as_last_in(root: &Path, raw_path: &Path) -> AppResult<PathBuf> {
+pub fn clear_last_if_unused() {
+    let root = local_dir();
+    if root.as_os_str().is_empty() {
+        return;
+    }
+    let _ = clear_last_if_unused_in(&root, &LAST_KEEP_GEN);
+}
+
+fn keep_as_last_in_with_gen(
+    root: &Path,
+    raw_path: &Path,
+    keep_gen: &AtomicU64,
+) -> AppResult<PathBuf> {
     let _lock = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let last_root = root.join("last");
     if raw_path.file_name().is_some_and(|n| n == "capture.mp4")
@@ -1107,6 +1169,7 @@ fn keep_as_last_in(root: &Path, raw_path: &Path) -> AppResult<PathBuf> {
             .and_then(Path::parent)
             .is_some_and(|p| crate::same_path(p, &last_root))
     {
+        keep_gen.fetch_add(1, Ordering::AcqRel);
         return Ok(raw_path.to_path_buf());
     }
     let poster = raw_path.with_file_name("poster.png");
@@ -1153,6 +1216,7 @@ fn keep_as_last_in(root: &Path, raw_path: &Path) -> AppResult<PathBuf> {
         Ok((gen_name, gen_dir.join("capture.mp4")))
     };
     let (gen_name, result) = create_gen().map_err(crate::failure)?;
+    keep_gen.fetch_add(1, Ordering::AcqRel);
 
     // New generation is committed; cleanup of prior generations and temporary links is best-effort.
     sweep_old_last(&last_root, Some(&gen_name));
@@ -1164,7 +1228,10 @@ fn keep_as_last_in(root: &Path, raw_path: &Path) -> AppResult<PathBuf> {
     if poster.try_exists().unwrap_or(false) {
         if let Err(e) = fs::remove_file(&poster) {
             if e.kind() != io::ErrorKind::NotFound {
-                log::warn!("keep_as_last: failed to remove source poster {:?}: {e}", poster);
+                log::warn!(
+                    "keep_as_last: failed to remove source poster {:?}: {e}",
+                    poster
+                );
             }
         }
     }
@@ -1172,12 +1239,18 @@ fn keep_as_last_in(root: &Path, raw_path: &Path) -> AppResult<PathBuf> {
     Ok(result)
 }
 
+#[cfg(test)]
+fn keep_as_last_in(root: &Path, raw_path: &Path) -> AppResult<PathBuf> {
+    let keep_gen = AtomicU64::new(0);
+    keep_as_last_in_with_gen(root, raw_path, &keep_gen)
+}
+
 pub fn keep_as_last(raw_path: &Path) -> AppResult<PathBuf> {
     let root = local_dir();
     if root.as_os_str().is_empty() {
         return Err(crate::failure("LOCALAPPDATA 경로 없음"));
     }
-    keep_as_last_in(&root, raw_path)
+    keep_as_last_in_with_gen(&root, raw_path, &LAST_KEEP_GEN)
 }
 
 #[cfg(test)]
@@ -1698,7 +1771,8 @@ mod tests {
 
         // Already-migrated users also get stale plaintext titles in legacy settings scrubbed
         // without overwriting their existing new settings.
-        let legacy_last_target = r#"{"lastTarget":{"kind":"window","title":"Confidential Tab"},"gifFps":10}"#;
+        let legacy_last_target =
+            r#"{"lastTarget":{"kind":"window","title":"Confidential Tab"},"gifFps":10}"#;
         fs::write(&old_settings, legacy_last_target).unwrap();
         fs::write(&new_settings, b"{\"gifFps\":24}").unwrap();
         migrate_legacy_in(Some(&roaming), None);
@@ -1808,11 +1882,98 @@ mod tests {
 
         // Local disk paths must NOT treat Win32 network-offline or off-VPN auth errors as valid.
         for code in [53, 65, 1219, 1311, 1326] {
-            let local_err =
-                validate_save_dir_with_probe(Path::new(r"C:\Users\demo\clips"), |_| {
-                    Err(io::Error::from_raw_os_error(code))
-                });
-            assert!(local_err.is_err(), "expected local disk error for code {code}");
+            let local_err = validate_save_dir_with_probe(Path::new(r"C:\Users\demo\clips"), |_| {
+                Err(io::Error::from_raw_os_error(code))
+            });
+            assert!(
+                local_err.is_err(),
+                "expected local disk error for code {code}"
+            );
         }
+    }
+
+    #[test]
+    fn scan_recovery_share_mode_allows_delete_while_blocking_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("capture.mp4");
+        fs::write(&file, b"mp4").unwrap();
+
+        let guard = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
+            .open(&file)
+            .unwrap();
+        // Active writer must still be rejected.
+        assert!(fs::OpenOptions::new().write(true).open(&file).is_err());
+        // Concurrent remove_recovery must be permitted to mark the file for deletion.
+        fs::remove_file(&file).unwrap();
+        drop(guard);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn remove_recovery_retries_transient_sharing_lock() {
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        remove_with_retry_using(
+            Path::new("locked.mp4"),
+            "file",
+            |_| {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(io::Error::from_raw_os_error(32))
+                } else {
+                    Ok(())
+                }
+            },
+            |d| sleeps.push(d),
+        );
+        assert_eq!(attempts, 3);
+        assert_eq!(sleeps, vec![Duration::from_millis(20); 2]);
+
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("recovery");
+        let rec_dir = base.join("20261209-120000");
+        fs::create_dir_all(&rec_dir).unwrap();
+        let capture = rec_dir.join("capture.mp4");
+        fs::write(&capture, b"clip").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&capture)
+            .unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            drop(lock);
+        });
+        remove_recovery_in(&base, &capture);
+        releaser.join().unwrap();
+        assert!(!capture.exists());
+        assert!(!rec_dir.exists());
+    }
+
+    #[test]
+    fn clear_last_if_unused_skips_after_keep_as_last_while_clear_last_still_clears() {
+        let root = tempfile::tempdir().unwrap();
+        let stale_dir = root.path().join("last").join("20261208-000000-1-0001");
+        fs::create_dir_all(&stale_dir).unwrap();
+        fs::write(stale_dir.join("capture.mp4"), b"stale").unwrap();
+
+        let keep_gen = AtomicU64::new(0);
+        assert!(clear_last_if_unused_in(root.path(), &keep_gen));
+        assert!(!root.path().join("last").exists());
+
+        let src = root.path().join("src.mp4");
+        fs::write(&src, b"fresh").unwrap();
+        let kept = keep_as_last_in_with_gen(root.path(), &src, &keep_gen).unwrap();
+        assert_eq!(keep_gen.load(Ordering::Acquire), 1);
+
+        // Delayed startup cleanup must not wipe the newly kept clip.
+        assert!(!clear_last_if_unused_in(root.path(), &keep_gen));
+        assert_eq!(fs::read(&kept).unwrap(), b"fresh");
+
+        // Unconditional shutdown clear_last_in still removes it cleanly.
+        clear_last_in(root.path());
+        assert!(!root.path().join("last").exists());
     }
 }

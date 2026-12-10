@@ -663,7 +663,14 @@ impl HdrToneMapper {
             sdr_white_scale: self.sdr_white_scale,
             _pad: [0.0; 3],
         };
-        ctx.UpdateSubresource(&self.cbuf, 0, None, (&params as *const ToneParams).cast(), 0, 0);
+        ctx.UpdateSubresource(
+            &self.cbuf,
+            0,
+            None,
+            (&params as *const ToneParams).cast(),
+            0,
+            0,
+        );
 
         let vp = D3D11_VIEWPORT {
             TopLeftX: dx as f32,
@@ -761,10 +768,7 @@ impl VideoScaler {
                 0,
                 DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
             );
-            ctx1.VideoProcessorSetOutputColorSpace1(
-                &unit,
-                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
-            );
+            ctx1.VideoProcessorSetOutputColorSpace1(&unit, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
         } else {
             let cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
                 _bitfield: (1 << 2) | (2 << 4), // BT.709, full range 0..255
@@ -813,16 +817,17 @@ impl VideoScaler {
             Numerator: 60,
             Denominator: 1,
         };
-        let _probe = device.CreateVideoProcessorEnumerator(&D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
-            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-            InputFrameRate: rate,
-            InputWidth: out_dim.0.max(1),
-            InputHeight: out_dim.1.max(1),
-            OutputFrameRate: rate,
-            OutputWidth: out_dim.0.max(1),
-            OutputHeight: out_dim.1.max(1),
-            Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-        })?;
+        let _probe =
+            device.CreateVideoProcessorEnumerator(&D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+                InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                InputFrameRate: rate,
+                InputWidth: out_dim.0.max(1),
+                InputHeight: out_dim.1.max(1),
+                OutputFrameRate: rate,
+                OutputWidth: out_dim.0.max(1),
+                OutputHeight: out_dim.1.max(1),
+                Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+            })?;
         Ok(Self {
             device,
             ctx,
@@ -922,7 +927,14 @@ impl<S> ScalerState<S> {
         on_init_err: impl FnOnce(&E),
         on_blit_err: impl FnOnce(&E),
     ) -> bool {
-        self.attempt_at(key, Instant::now(), init_fn, blit_fn, on_init_err, on_blit_err)
+        self.attempt_at(
+            key,
+            Instant::now(),
+            init_fn,
+            blit_fn,
+            on_init_err,
+            on_blit_err,
+        )
     }
 
     fn attempt_at<E>(
@@ -1089,8 +1101,7 @@ fn create_device_for_monitor(
         } else {
             1.0
         };
-        let base_adapter: Option<IDXGIAdapter> =
-            matched.as_ref().and_then(|(a, _)| a.cast().ok());
+        let base_adapter: Option<IDXGIAdapter> = matched.as_ref().and_then(|(a, _)| a.cast().ok());
 
         let mut dev = None;
         let mut ctx = None;
@@ -1122,7 +1133,15 @@ fn create_device_for_monitor(
                 &mut dev,
                 &mut ctx,
             )
-            .or_else(|_| make(Some(adapter), D3D_DRIVER_TYPE_UNKNOWN, flags, &mut dev, &mut ctx))
+            .or_else(|_| {
+                make(
+                    Some(adapter),
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    flags,
+                    &mut dev,
+                    &mut ctx,
+                )
+            })
         } else {
             Err(Error::from_hresult(E_FAIL))
         };
@@ -2004,12 +2023,18 @@ mod tests {
             Width: 1600,
             Height: 900,
         };
-        assert_eq!(deb.observe(pool, s_final, t1 + RESIZE_MAX_WAIT), Some(s_final));
+        assert_eq!(
+            deb.observe(pool, s_final, t1 + RESIZE_MAX_WAIT),
+            Some(s_final)
+        );
 
         // Returning to pool_size cancels any pending resize.
         let t2 = t1 + Duration::from_secs(1);
         assert_eq!(deb.observe(pool, s1, t2), None);
-        assert_eq!(deb.observe(pool, pool, t2 + Duration::from_millis(10)), None);
+        assert_eq!(
+            deb.observe(pool, pool, t2 + Duration::from_millis(10)),
+            None
+        );
         assert_eq!(deb.poll_due(pool, t2 + Duration::from_millis(200)), None);
 
         // Explicit clear() (e.g. window minimized via IsIconic) drops stale pending resize.
@@ -2041,7 +2066,10 @@ mod tests {
         let lin_white = sdr_preserving_tonemap_channel(1.0);
         let lin_hdr = sdr_preserving_tonemap_channel(4.0);
         assert!(lin_white >= 0.95, "SDR white linear={lin_white}");
-        assert!(lin_hdr > lin_white && lin_hdr < 1.0, "HDR 4.0 linear={lin_hdr}");
+        assert!(
+            lin_hdr > lin_white && lin_hdr < 1.0,
+            "HDR 4.0 linear={lin_hdr}"
+        );
 
         let mid = tonemap_scrgb_to_srgb([0.54, 0.54, 0.54], 3.0); // 0.18 normalized
         let sdr_white = tonemap_scrgb_to_srgb([3.0, 3.0, 3.0], 3.0);
@@ -2079,8 +2107,21 @@ mod tests {
         let (r_deb, c_deb) =
             compute_hdr_uv_params((1280, 720), (0, 0, 800, 500), (1200, 750), (1200, 750));
         let edge_raw_u = r_deb[0] + (1199.5 / 1200.0) * r_deb[2];
-        assert!(edge_raw_u > c_deb[2], "raw bilinear UV at right edge would exceed 799.5/1280");
+        assert!(
+            edge_raw_u > c_deb[2],
+            "raw bilinear UV at right edge would exceed 799.5/1280"
+        );
         assert!((edge_raw_u.clamp(c_deb[0], c_deb[2]) - 799.5 / 1280.0).abs() <= 1e-6);
+    }
+
+    #[test]
+    fn hdr_tonemap_hlsl_compiles_with_d3dcompile() {
+        let vs = compile_shader(HDR_TONEMAP_HLSL, s!("vs_main"), s!("vs_4_0"))
+            .expect("HDR_TONEMAP_HLSL vs_main must compile");
+        let ps = compile_shader(HDR_TONEMAP_HLSL, s!("ps_main"), s!("ps_4_0"))
+            .expect("HDR_TONEMAP_HLSL ps_main must compile");
+        assert!(vs.len() >= 4 && &vs[..4] == b"DXBC");
+        assert!(ps.len() >= 4 && &ps[..4] == b"DXBC");
     }
 
     #[test]

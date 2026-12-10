@@ -54,6 +54,11 @@ export function filmstrip(canvas, preview, durationMs) {
       const sw = cellWidth / scale, sh = height / scale;
       context.drawImage(source, (source.videoWidth - sw) / 2, (source.videoHeight - sh) / 2, sw, sh,
         left, 0, cellWidth, height);
+      // Hairline between cells so individual frames stay readable under the trim dimming.
+      if (index > 0) {
+        context.fillStyle = 'rgb(0 0 0 / 35%)';
+        context.fillRect(left, 0, Math.max(1, Math.round(dpr)), height);
+      }
       if (++index < count) seek();
       else { renderedKey = key; release(); }
     };

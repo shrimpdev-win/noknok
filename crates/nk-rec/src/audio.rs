@@ -34,6 +34,7 @@ use windows::{
 pub(crate) const RATE: i64 = 48_000;
 const WINDOW: usize = 4800;
 const MAX_PACKETS: usize = 600; // 6s at 10ms/packet (> 5s JUMP_THRESHOLD)
+const MAX_POLL_PACKETS: usize = 128;
 const MAX_FUTURE_QPC: i64 = 500_000; // 50ms in 100ns units
 const JITTER_TOLERANCE: i64 = 20_000; // 2ms in 100ns units
 const JITTER_SAMPLES: i64 = RATE * 2 / 1000; // 2ms at 48kHz (96 frames)
@@ -161,22 +162,43 @@ impl Drop for CoTaskMem {
     }
 }
 
-struct BufferGuard<'a> {
-    capture: &'a IAudioCaptureClient,
+trait CapturePacketClient {
+    unsafe fn next_packet_size(&self) -> Result<u32>;
+    unsafe fn get_buffer(&self) -> Result<(*mut u8, u32, u32, u64)>;
+    unsafe fn release_buffer(&self, frames: u32) -> Result<()>;
+}
+
+impl CapturePacketClient for IAudioCaptureClient {
+    unsafe fn next_packet_size(&self) -> Result<u32> {
+        self.GetNextPacketSize()
+    }
+    unsafe fn get_buffer(&self) -> Result<(*mut u8, u32, u32, u64)> {
+        let mut data = std::ptr::null_mut();
+        let (mut frames, mut flags, mut qpc) = (0, 0, 0);
+        self.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
+        Ok((data, frames, flags, qpc))
+    }
+    unsafe fn release_buffer(&self, frames: u32) -> Result<()> {
+        self.ReleaseBuffer(frames)
+    }
+}
+
+struct BufferGuard<'a, C: CapturePacketClient> {
+    capture: &'a C,
     frames: u32,
     released: bool,
 }
-impl BufferGuard<'_> {
+impl<C: CapturePacketClient> BufferGuard<'_, C> {
     unsafe fn release(mut self) -> Result<()> {
         self.released = true;
-        self.capture.ReleaseBuffer(self.frames)
+        self.capture.release_buffer(self.frames)
     }
 }
-impl Drop for BufferGuard<'_> {
+impl<C: CapturePacketClient> Drop for BufferGuard<'_, C> {
     fn drop(&mut self) {
         if !self.released {
             unsafe {
-                let _ = self.capture.ReleaseBuffer(self.frames);
+                let _ = self.capture.release_buffer(self.frames);
             }
         }
     }
@@ -334,11 +356,10 @@ fn decode_sample(encoding: SampleEncoding, bytes: &[u8]) -> f32 {
         SampleEncoding::Pcm8 => (f32::from(bytes[0]) - 128.0) / 128.0,
         SampleEncoding::Pcm16 => f32::from(i16::from_le_bytes([bytes[0], bytes[1]])) / 32768.0,
         SampleEncoding::Pcm24 => {
-            let v = ((i32::from(bytes[0])
-                | (i32::from(bytes[1]) << 8)
-                | (i32::from(bytes[2]) << 16))
-                << 8)
-                >> 8;
+            let v =
+                ((i32::from(bytes[0]) | (i32::from(bytes[1]) << 8) | (i32::from(bytes[2]) << 16))
+                    << 8)
+                    >> 8;
             v as f32 / 8_388_608.0
         }
         SampleEncoding::Pcm32 => {
@@ -591,7 +612,10 @@ impl PacketBuffer {
     fn max_end_hns(&self) -> i64 {
         self.packets
             .iter()
-            .map(|p| p.start.saturating_add((p.samples.len() / 2) as i64 * HNS / RATE))
+            .map(|p| {
+                p.start
+                    .saturating_add((p.samples.len() / 2) as i64 * HNS / RATE)
+            })
             .max()
             .unwrap_or(0)
     }
@@ -845,15 +869,139 @@ fn reject_future_packet(raw_start: i64, current: i64, last_sample: &mut i64) -> 
     }
 }
 
-pub(crate) struct Input {
-    client: IAudioClient,
-    capture: IAudioCaptureClient,
+struct InputState {
     format: SourceFormat,
     resampler: Resampler,
     buffer: PacketBuffer,
     energy: VecDeque<f32>,
     sum: f64,
     last_sample: i64,
+}
+
+impl InputState {
+    fn new(format: SourceFormat) -> Self {
+        let resampler = Resampler::new(format.sample_rate);
+        Self {
+            format,
+            resampler,
+            buffer: PacketBuffer::default(),
+            energy: VecDeque::with_capacity(WINDOW),
+            sum: 0.,
+            last_sample: 0,
+        }
+    }
+
+    fn poll_from(
+        &mut self,
+        capture: &impl CapturePacketClient,
+        keep: bool,
+        should_stop: impl Fn() -> bool,
+    ) -> Result<()> {
+        unsafe {
+            for _ in 0..MAX_POLL_PACKETS {
+                if should_stop() || capture.next_packet_size()? == 0 {
+                    break;
+                }
+                let (data, frames, flags, qpc) = capture.get_buffer()?;
+                let guard = BufferGuard {
+                    capture,
+                    frames,
+                    released: false,
+                };
+                if frames == 0 {
+                    guard.release()?;
+                    break;
+                }
+                let raw_duration = i64::from(frames) * HNS / i64::from(self.format.sample_rate);
+                let current = now();
+                let timestamp_error = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
+                let (raw_start, synthetic_ts) = resolve_raw_start(
+                    qpc,
+                    timestamp_error,
+                    self.last_sample,
+                    current,
+                    raw_duration,
+                );
+                if reject_future_packet(raw_start, current, &mut self.last_sample) {
+                    log::warn!(
+                        "WASAPI 미래 QPC 패킷 폐기 (+{}ms)",
+                        raw_start.saturating_sub(current) / 10_000
+                    );
+                    guard.release()?;
+                    continue;
+                }
+                let positive_drift_reanchor =
+                    is_positive_drift_reanchor(synthetic_ts, self.last_sample, raw_start);
+                if positive_drift_reanchor {
+                    log::debug!(
+                        "WASAPI qpc==0 양의 드리프트 리앵커링 (-{}ms) — 리샘플러 초기화 및 잔여 미래 패킷 정리",
+                        self.last_sample.saturating_sub(raw_start) / 10_000
+                    );
+                    self.buffer.truncate_after(raw_start);
+                }
+                let discontinuous = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+                if discontinuous
+                    || positive_drift_reanchor
+                    || (self.last_sample > 0 && raw_start - self.last_sample > HNS / 10)
+                {
+                    self.energy.clear();
+                    self.sum = 0.;
+                    self.resampler.reset();
+                }
+                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
+                let samples = if silent {
+                    self.resampler.process_silence(frames as usize)
+                } else if data.is_null() {
+                    return Err(bad("오디오 버퍼 없음"));
+                } else {
+                    let byte_len = (frames as usize)
+                        .checked_mul(self.format.block_align)
+                        .ok_or_else(|| bad("오디오 버퍼 크기 초과"))?;
+                    let raw = std::slice::from_raw_parts(data, byte_len);
+                    decode_to_stereo_i16(&self.format, &mut self.resampler, raw, frames as usize)
+                };
+                guard.release()?;
+                let out_duration = (samples.len() / 2) as i64 * HNS / RATE;
+                let start = if !discontinuous
+                    && !positive_drift_reanchor
+                    && self.last_sample > 0
+                    && (raw_start - self.last_sample).abs() <= JITTER_TOLERANCE
+                {
+                    self.last_sample
+                } else {
+                    raw_start
+                };
+                self.last_sample = start + out_duration;
+                for pair in samples.as_chunks::<2>().0 {
+                    let energy = (f32::from(pair[0]).powi(2) + f32::from(pair[1]).powi(2))
+                        / (2. * 32768f32.powi(2));
+                    if self.energy.len() == WINDOW {
+                        self.sum -= f64::from(self.energy.pop_front().unwrap_or(0.));
+                    }
+                    self.energy.push_back(energy);
+                    self.sum += f64::from(energy);
+                }
+                if keep && !samples.is_empty() {
+                    self.buffer.push(start, samples);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn level(&self) -> f32 {
+        if now() - self.last_sample >= HNS / 10 {
+            0.
+        } else {
+            (self.sum.max(0.) / WINDOW as f64).sqrt().min(1.) as f32
+        }
+    }
+}
+
+pub(crate) struct Input {
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+    state: InputState,
 }
 
 impl Input {
@@ -921,116 +1069,24 @@ impl Input {
             };
             let capture = client.GetService()?;
             client.Start()?;
-            let resampler = Resampler::new(format.sample_rate);
             Ok(Self {
                 client,
                 capture,
-                format,
-                resampler,
-                buffer: PacketBuffer::default(),
-                energy: VecDeque::with_capacity(WINDOW),
-                sum: 0.,
-                last_sample: 0,
+                state: InputState::new(format),
             })
         }
     }
 
     pub(crate) fn poll(&mut self, keep: bool) -> Result<()> {
-        unsafe {
-            while self.capture.GetNextPacketSize()? > 0 {
-                let mut data = std::ptr::null_mut();
-                let (mut frames, mut flags, mut qpc) = (0, 0, 0);
-                self.capture
-                    .GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
-                let guard = BufferGuard {
-                    capture: &self.capture,
-                    frames,
-                    released: false,
-                };
-                let raw_duration = i64::from(frames) * HNS / i64::from(self.format.sample_rate);
-                let current = now();
-                let timestamp_error =
-                    flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
-                let (raw_start, synthetic_ts) = resolve_raw_start(
-                    qpc,
-                    timestamp_error,
-                    self.last_sample,
-                    current,
-                    raw_duration,
-                );
-                if reject_future_packet(raw_start, current, &mut self.last_sample) {
-                    log::warn!(
-                        "WASAPI 미래 QPC 패킷 폐기 (+{}ms)",
-                        raw_start.saturating_sub(current) / 10_000
-                    );
-                    guard.release()?;
-                    continue;
-                }
-                let positive_drift_reanchor =
-                    is_positive_drift_reanchor(synthetic_ts, self.last_sample, raw_start);
-                if positive_drift_reanchor {
-                    log::debug!(
-                        "WASAPI qpc==0 양의 드리프트 리앵커링 (-{}ms) — 리샘플러 초기화 및 잔여 미래 패킷 정리",
-                        self.last_sample.saturating_sub(raw_start) / 10_000
-                    );
-                    self.buffer.truncate_after(raw_start);
-                }
-                let discontinuous = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
-                if discontinuous
-                    || positive_drift_reanchor
-                    || (self.last_sample > 0 && raw_start - self.last_sample > HNS / 10)
-                {
-                    self.energy.clear();
-                    self.sum = 0.;
-                    self.resampler.reset();
-                }
-                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || frames == 0;
-                let samples = if silent {
-                    self.resampler.process_silence(frames as usize)
-                } else if data.is_null() {
-                    return Err(bad("오디오 버퍼 없음"));
-                } else {
-                    let byte_len = (frames as usize)
-                        .checked_mul(self.format.block_align)
-                        .ok_or_else(|| bad("오디오 버퍼 크기 초과"))?;
-                    let raw = std::slice::from_raw_parts(data, byte_len);
-                    decode_to_stereo_i16(&self.format, &mut self.resampler, raw, frames as usize)
-                };
-                guard.release()?;
-                let out_duration = (samples.len() / 2) as i64 * HNS / RATE;
-                let start = if !discontinuous
-                    && !positive_drift_reanchor
-                    && self.last_sample > 0
-                    && (raw_start - self.last_sample).abs() <= JITTER_TOLERANCE
-                {
-                    self.last_sample
-                } else {
-                    raw_start
-                };
-                self.last_sample = start + out_duration;
-                for pair in samples.as_chunks::<2>().0 {
-                    let energy = (f32::from(pair[0]).powi(2) + f32::from(pair[1]).powi(2))
-                        / (2. * 32768f32.powi(2));
-                    if self.energy.len() == WINDOW {
-                        self.sum -= f64::from(self.energy.pop_front().unwrap_or(0.));
-                    }
-                    self.energy.push_back(energy);
-                    self.sum += f64::from(energy);
-                }
-                if keep && !samples.is_empty() {
-                    self.buffer.push(start, samples);
-                }
-            }
-            Ok(())
-        }
+        self.poll_until(keep, || false)
+    }
+
+    pub(crate) fn poll_until(&mut self, keep: bool, should_stop: impl Fn() -> bool) -> Result<()> {
+        self.state.poll_from(&self.capture, keep, should_stop)
     }
 
     pub(crate) fn level(&self) -> f32 {
-        if now() - self.last_sample >= HNS / 10 {
-            0.
-        } else {
-            (self.sum.max(0.) / WINDOW as f64).sqrt().min(1.) as f32
-        }
+        self.state.level()
     }
 }
 impl Drop for Input {
@@ -1075,16 +1131,16 @@ trait AudioInput {
 
 impl AudioInput for Input {
     fn take_buffer(&mut self) -> PacketBuffer {
-        std::mem::take(&mut self.buffer)
+        std::mem::take(&mut self.state.buffer)
     }
     fn trim_before(&mut self, floor_hns: i64) {
-        self.buffer.trim_before(floor_hns);
+        self.state.buffer.trim_before(floor_hns);
     }
     fn add(&mut self, clock: &Clock, first: i64, output: &mut [i32]) {
-        self.buffer.add(clock, first, output);
+        self.state.buffer.add(clock, first, output);
     }
     fn discard_paused(&mut self, clock: &Clock, through: i64) {
-        self.buffer.discard_paused(clock, through);
+        self.state.buffer.discard_paused(clock, through);
     }
 }
 
@@ -1251,14 +1307,15 @@ impl Mixer {
         channel: &mut Channel,
         now_at: Instant,
         allow_reconnect: bool,
+        should_stop: impl Fn() -> bool,
     ) {
-        if !channel.want {
+        if !channel.want || should_stop() {
             return;
         }
         match channel.step(
             now_at,
             allow_reconnect,
-            |input| input.poll(true),
+            |input| input.poll_until(true, &should_stop),
             || Input::open(loopback),
             |e| reconnect_backoff(e.code()),
         ) {
@@ -1274,20 +1331,28 @@ impl Mixer {
             }
         }
     }
-    pub(crate) fn poll(&mut self, allow_reconnect: bool) {
+    pub(crate) fn poll(&mut self, allow_reconnect: bool, should_stop: impl Fn() -> bool) {
         let now_at = Instant::now();
         if let Some(watcher) = self.watcher.as_ref().filter(|_| allow_reconnect) {
             if self.mic.want && watcher.take_mic_changed() {
                 log::info!("WASAPI 기본 마이크 장치 변경 감지 — 구 장치 드레인 후 즉시 핫스왑");
-                self.mic.drain_and_hotswap(now_at, |dev| dev.poll(true));
+                self.mic
+                    .drain_and_hotswap(now_at, |dev| dev.poll_until(true, &should_stop));
             }
             if self.system.want && watcher.take_system_changed() {
                 log::info!("WASAPI 기본 출력 장치 변경 감지 — 구 장치 드레인 후 즉시 핫스왑");
-                self.system.drain_and_hotswap(now_at, |dev| dev.poll(true));
+                self.system
+                    .drain_and_hotswap(now_at, |dev| dev.poll_until(true, &should_stop));
             }
         }
-        Self::poll_channel(false, &mut self.mic, now_at, allow_reconnect);
-        Self::poll_channel(true, &mut self.system, now_at, allow_reconnect);
+        Self::poll_channel(false, &mut self.mic, now_at, allow_reconnect, &should_stop);
+        Self::poll_channel(
+            true,
+            &mut self.system,
+            now_at,
+            allow_reconnect,
+            &should_stop,
+        );
     }
     pub(crate) fn pcm(&mut self, clock: &Clock, first: i64, frames: usize) -> Vec<u8> {
         let dual = self.mic.has_audio() && self.system.has_audio();
@@ -1419,7 +1484,10 @@ mod tests {
             raw_lfe.extend_from_slice(&s.to_le_bytes());
         }
         let mut rs48 = Resampler::new(RATE as u32);
-        assert_eq!(decode_to_stereo_i16(&parsed, &mut rs48, &raw_lfe, 1), vec![0, 0]);
+        assert_eq!(
+            decode_to_stereo_i16(&parsed, &mut rs48, &raw_lfe, 1),
+            vec![0, 0]
+        );
     }
 
     #[test]
@@ -1715,7 +1783,8 @@ mod tests {
         let t0 = Instant::now();
         let mut old = MockInput::new(1);
         for i in 0..4 {
-            old.buffer.push(1_000_000 + i * 100_000, vec![1234i16; 480 * 2]);
+            old.buffer
+                .push(1_000_000 + i * 100_000, vec![1234i16; 480 * 2]);
         }
         let mut ch = Channel::enabled(Some(old), None);
         ch.trigger_hotswap(t0);
@@ -1871,8 +1940,8 @@ mod tests {
     #[test]
     fn max_packets_exceeds_five_second_jump_threshold() {
         assert_eq!(MAX_PACKETS, 600);
-        // 600 x 10ms = 6.0s > 5.0s JUMP_THRESHOLD so Congested stalls never carve a 2.6..5s silence hole.
-        const { assert!(MAX_PACKETS * 10 > 5_000) };
+        // 600 x 10ms = 6.0s > JUMP_THRESHOLD so Congested stalls never carve a silence hole.
+        const { assert!((MAX_PACKETS as i64) * (HNS / 100) > crate::JUMP_THRESHOLD) };
     }
 
     #[test]
@@ -1961,5 +2030,90 @@ mod tests {
         assert!(!rs.has_prev);
         assert_eq!(rs.phase, 0.0);
         assert_eq!(rs.prev, [0.0, 0.0]);
+    }
+
+    struct MockCaptureClient {
+        next_size: u32,
+        frames: u32,
+        flags: u32,
+        base_qpc: u64,
+        qpc_step: u64,
+        get_calls: std::cell::Cell<usize>,
+        released: std::cell::RefCell<Vec<u32>>,
+    }
+
+    impl CapturePacketClient for MockCaptureClient {
+        unsafe fn next_packet_size(&self) -> Result<u32> {
+            Ok(self.next_size)
+        }
+        unsafe fn get_buffer(&self) -> Result<(*mut u8, u32, u32, u64)> {
+            let idx = self.get_calls.get();
+            self.get_calls.set(idx + 1);
+            let qpc = self.base_qpc.saturating_add((idx as u64) * self.qpc_step);
+            Ok((std::ptr::null_mut(), self.frames, self.flags, qpc))
+        }
+        unsafe fn release_buffer(&self, frames: u32) -> Result<()> {
+            self.released.borrow_mut().push(frames);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn input_poll_breaks_on_zero_frame_packet_and_releases_buffer() {
+        // Buggy driver reports GetNextPacketSize() > 0 forever while GetBuffer returns frames == 0
+        // (e.g. AUDCLNT_S_BUFFER_EMPTY): poll must call ReleaseBuffer(0) and break immediately.
+        let mock = MockCaptureClient {
+            next_size: 480,
+            frames: 0,
+            flags: 0,
+            base_qpc: 0,
+            qpc_step: 0,
+            get_calls: std::cell::Cell::new(0),
+            released: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut state = InputState::new(SourceFormat::stereo_i16_48k());
+        state.poll_from(&mock, true, || false).unwrap();
+        assert_eq!(mock.get_calls.get(), 1);
+        assert_eq!(*mock.released.borrow(), vec![0]);
+        assert!(state.buffer.is_empty());
+    }
+
+    #[test]
+    fn input_poll_enforces_max_poll_packets_and_stop_predicate() {
+        let pkt_hns = 480 * HNS / RATE; // 10ms = 100_000 HNS
+        let base_qpc = (now() - (MAX_POLL_PACKETS as i64 + 10) * pkt_hns).max(1) as u64;
+        let mock = MockCaptureClient {
+            next_size: 480,
+            frames: 480,
+            flags: AUDCLNT_BUFFERFLAGS_SILENT.0 as u32,
+            base_qpc,
+            qpc_step: pkt_hns as u64,
+            get_calls: std::cell::Cell::new(0),
+            released: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut state = InputState::new(SourceFormat::stereo_i16_48k());
+        state.poll_from(&mock, true, || false).unwrap();
+        assert_eq!(mock.get_calls.get(), MAX_POLL_PACKETS);
+        assert_eq!(mock.released.borrow().len(), MAX_POLL_PACKETS);
+        assert!(mock.released.borrow().iter().all(|&f| f == 480));
+        assert_eq!(state.buffer.packets.len(), MAX_POLL_PACKETS);
+
+        // Stop predicate exits the poll loop early before hitting MAX_POLL_PACKETS.
+        let mock2 = MockCaptureClient {
+            next_size: 480,
+            frames: 480,
+            flags: AUDCLNT_BUFFERFLAGS_SILENT.0 as u32,
+            base_qpc,
+            qpc_step: pkt_hns as u64,
+            get_calls: std::cell::Cell::new(0),
+            released: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut state2 = InputState::new(SourceFormat::stereo_i16_48k());
+        state2
+            .poll_from(&mock2, true, || mock2.get_calls.get() >= 3)
+            .unwrap();
+        assert_eq!(mock2.get_calls.get(), 3);
+        assert_eq!(*mock2.released.borrow(), vec![480, 480, 480]);
+        assert_eq!(state2.buffer.packets.len(), 3);
     }
 }

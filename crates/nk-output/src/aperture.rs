@@ -218,8 +218,8 @@ impl Edit {
     }
 }
 
-#[allow(dead_code)]
-pub fn finish(path: &Path, width: u32, height: u32) -> AppResult<()> {
+#[cfg(test)]
+fn finish(path: &Path, width: u32, height: u32) -> AppResult<()> {
     finish_with_cancel(path, width, height, None)
 }
 
@@ -228,6 +228,16 @@ pub fn finish_with_cancel(
     width: u32,
     height: u32,
     cancel: Option<&AtomicBool>,
+) -> AppResult<()> {
+    finish_with_progress(path, width, height, cancel, &|_| {})
+}
+
+pub fn finish_with_progress(
+    path: &Path,
+    width: u32,
+    height: u32,
+    cancel: Option<&AtomicBool>,
+    progress: &dyn Fn(f32),
 ) -> AppResult<()> {
     crate::check_cancel(cancel)?;
     let mut f = File::open(path).map_err(crate::failure)?;
@@ -270,8 +280,10 @@ pub fn finish_with_cancel(
     if pos != len {
         return Err(crate::failure(invalid()));
     }
-    let may_crop = !width.is_multiple_of(2) || !height.is_multiple_of(2) || width < 64 || height < 64;
+    let may_crop =
+        !width.is_multiple_of(2) || !height.is_multiple_of(2) || width < 64 || height < 64;
     if movie < data && !may_crop {
+        progress(1.0);
         return Ok(());
     }
     crate::check_cancel(cancel)?;
@@ -297,6 +309,7 @@ pub fn finish_with_cancel(
             return Err(crate::failure(invalid()));
         }
         if movie < data && patched == old {
+            progress(1.0);
             return Ok(());
         }
         patched
@@ -344,6 +357,23 @@ pub fn finish_with_cancel(
         .suffix(".mp4")
         .tempfile_in(parent)
         .map_err(crate::failure)?;
+    let total_bytes = movie
+        .min(data)
+        .saturating_add(u64::from(new_len))
+        .saturating_add(movie.saturating_sub(data))
+        .saturating_add(len.saturating_sub(movie.saturating_add(size)))
+        .max(1);
+    let written = std::cell::Cell::new(0u64);
+    let last_reported = std::cell::Cell::new(-1.0f32);
+    let advance = |delta: u64| {
+        let done = written.get().saturating_add(delta);
+        written.set(done);
+        let ratio = (done as f64 / total_bytes as f64).clamp(0.0, 1.0) as f32;
+        if ratio - last_reported.get() >= 0.01 {
+            last_reported.set(ratio);
+            progress(ratio);
+        }
+    };
     let mut buf = vec![0u8; 64 * 1024];
     let mut copy = |out: &mut File, start: u64, end: u64| -> AppResult<()> {
         f.seek(SeekFrom::Start(start)).map_err(crate::failure)?;
@@ -361,6 +391,7 @@ pub fn finish_with_cancel(
             };
             out.write_all(&buf[..n]).map_err(crate::failure)?;
             remaining -= n as u64;
+            advance(n as u64);
         }
         Ok(())
     };
@@ -370,6 +401,7 @@ pub fn finish_with_cancel(
         .map_err(crate::failure)?;
     out.write_all(b"moov").map_err(crate::failure)?;
     out.write_all(&meta).map_err(crate::failure)?;
+    advance(u64::from(new_len));
     if data < movie {
         copy(out, data, movie)?;
     }
@@ -381,6 +413,9 @@ pub fn finish_with_cancel(
         log::warn!("aperture persist: {e}");
         crate::publish_error(&e.error)
     })?;
+    if last_reported.get() < 1.0 {
+        progress(1.0);
+    }
     Ok(())
 }
 
@@ -615,7 +650,10 @@ mod tests {
                     b"mdia",
                     &atom(
                         b"minf",
-                        &atom(b"stbl", &[stsd.as_slice(), atom(b"stco", &dummy_offsets).as_slice()].concat()),
+                        &atom(
+                            b"stbl",
+                            &[stsd.as_slice(), atom(b"stco", &dummy_offsets).as_slice()].concat(),
+                        ),
                     ),
                 ),
             ),
@@ -633,7 +671,10 @@ mod tests {
                     b"mdia",
                     &atom(
                         b"minf",
-                        &atom(b"stbl", &[stsd.as_slice(), atom(b"stco", &offsets2).as_slice()].concat()),
+                        &atom(
+                            b"stbl",
+                            &[stsd.as_slice(), atom(b"stco", &offsets2).as_slice()].concat(),
+                        ),
                     ),
                 ),
             ),
@@ -661,7 +702,10 @@ mod tests {
 
         // Case 3: Top-level 64-bit moov + inner size=0 box shrinking moov (tail_shift < 0).
         let path3 = d.path().join("split_64bit_moov.mp4");
-        let dummy_moov64 = atom64(b"moov", &atom_to_eof(b"stbl", &atom64(b"stco", &dummy_offsets)));
+        let dummy_moov64 = atom64(
+            b"moov",
+            &atom_to_eof(b"stbl", &atom64(b"stco", &dummy_offsets)),
+        );
         let pos2_64 = (prefix.len() + mdat1.len() + dummy_moov64.len() + 8) as u32;
         let mut offsets3 = vec![0; 4];
         offsets3.extend(2u32.to_be_bytes());
@@ -706,5 +750,37 @@ mod tests {
         let err = finish_with_cancel(&path, 800, 600, Some(&cancel)).unwrap_err();
         assert_eq!(err, crate::CANCELLED_ERROR);
         assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn finish_with_progress_reports_monotonic_copy_progress() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("large.mp4");
+        let prefix = atom(b"ftyp", b"test");
+        let payload = vec![0xABu8; 256 * 1024];
+        let data = atom(b"mdat", &payload);
+        let position = (prefix.len() + 8) as u32;
+        let mut offsets = vec![0; 4];
+        offsets.extend(1u32.to_be_bytes());
+        offsets.extend(position.to_be_bytes());
+        let table = atom(b"moov", &atom(b"stbl", &atom(b"stco", &offsets)));
+        std::fs::write(
+            &path,
+            [prefix.as_slice(), data.as_slice(), table.as_slice()].concat(),
+        )
+        .unwrap();
+
+        let points = std::cell::RefCell::new(Vec::new());
+        finish_with_progress(&path, 800, 600, None, &|v| points.borrow_mut().push(v)).unwrap();
+        let points = points.into_inner();
+        assert!(
+            points.len() >= 3,
+            "expected incremental progress: {points:?}"
+        );
+        assert!(
+            points.windows(2).all(|w| w[1] >= w[0]),
+            "non-monotonic: {points:?}"
+        );
+        assert_eq!(points.last().copied(), Some(1.0));
     }
 }

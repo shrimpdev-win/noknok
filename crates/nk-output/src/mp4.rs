@@ -1,9 +1,12 @@
 use crate::media::*;
 use nk_types::RawClip;
 use std::{
+    mem::size_of,
     path::Path,
     ptr, slice,
     sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
 };
 use windows::{
     core::{Error, Result, PCWSTR},
@@ -24,6 +27,9 @@ const AAC_51_AVG_BYTES_PER_SEC: u32 = 72_000;
 const AAC_51_MIN_BYTES_PER_SEC: u32 = 60_000;
 const AAC_71_AVG_BYTES_PER_SEC: u32 = 80_000;
 const AAC_71_MIN_BYTES_PER_SEC: u32 = 60_000;
+const MAX_QUEUED_VIDEO_SAMPLES: u64 = 12;
+const BACKPRESSURE_POLL_INTERVAL: Duration = Duration::from_millis(5);
+const MAX_BACKPRESSURE_STALL_POLLS: u32 = 400;
 
 fn target_audio_bytes_per_sec(target: Option<u64>, ticks: i64, channels: u32) -> u32 {
     let (high, mid, low) = if channels >= 8 {
@@ -140,7 +146,9 @@ pub fn bitrate(target: Option<u64>, ticks: i64, audio: u32, w: u32, h: u32, fps:
             let ticks = ticks.max(1) as u128;
             let target_rate = (u128::from(bytes) * 8 * 95 * TICKS as u128 / (ticks * 100))
                 .saturating_sub(u128::from(audio));
-            target_rate.min(u128::from(natural)).clamp(16_000, 48_000_000) as u32
+            target_rate
+                .min(u128::from(natural))
+                .clamp(16_000, 48_000_000) as u32
         }
         None => natural,
     }
@@ -150,7 +158,8 @@ pub fn writer(path: &Path, fragmented: bool, hardware: bool) -> Result<IMFSinkWr
     let a = attrs()?;
     unsafe {
         a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware.into())?;
-        a.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+        // Keep MF SinkWriter throttling enabled so an overloaded encoder applies
+        // backpressure instead of accumulating unbounded frames in RAM/VRAM.
         // Move moov after Finalize. The MF fast-start writer can emit an
         // invalid chunk table when operating on a local IMFByteStream.
         a.SetGUID(
@@ -204,7 +213,7 @@ fn rgb_input(w: u32, h: u32, fps: u32) -> Result<IMFMediaType> {
     Ok(t)
 }
 
-fn add_video_stream(
+pub(crate) fn add_video_stream(
     writer: &IMFSinkWriter,
     w: u32,
     h: u32,
@@ -240,10 +249,6 @@ fn add_video_stream(
     }
 }
 
-#[allow(dead_code)]
-pub fn add_video(writer: &IMFSinkWriter, w: u32, h: u32, fps: u32, rate: u32) -> Result<u32> {
-    add_video_stream(writer, w, h, fps, rate, false)
-}
 fn passthrough(r: &IMFSourceReader, w: &IMFSinkWriter, stream: u32) -> Result<u32> {
     unsafe {
         let t = r.GetNativeMediaType(stream, 0)?;
@@ -380,6 +385,63 @@ impl Sound {
     }
 }
 
+fn queued_video_samples(w: &IMFSinkWriter, stream: u32) -> Option<(u64, u64)> {
+    let mut stats = MF_SINK_WRITER_STATISTICS {
+        cb: size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
+        ..Default::default()
+    };
+    unsafe { w.GetStatistics(stream, &mut stats) }.ok()?;
+    let queued = stats
+        .qwNumSamplesReceived
+        .saturating_sub(stats.qwNumSamplesProcessed);
+    Some((queued, stats.qwNumSamplesProcessed))
+}
+
+fn wait_for_video_backpressure_with<F, S>(
+    cancel: Option<&AtomicBool>,
+    mut query_stats: F,
+    mut sleep: S,
+) -> Result<()>
+where
+    F: FnMut() -> Option<(u64, u64)>,
+    S: FnMut(Duration),
+{
+    let mut last_processed = None;
+    let mut stall_polls = 0u32;
+    loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err(E_ABORT.into());
+        }
+        let Some((queued, processed)) = query_stats() else {
+            return Ok(());
+        };
+        if queued <= MAX_QUEUED_VIDEO_SAMPLES {
+            return Ok(());
+        }
+        if last_processed == Some(processed) {
+            stall_polls += 1;
+            if stall_polls >= MAX_BACKPRESSURE_STALL_POLLS {
+                log::debug!(
+                    "MP4 video backpressure stalled at {queued} queued samples ({processed} processed); proceeding"
+                );
+                return Ok(());
+            }
+        } else {
+            last_processed = Some(processed);
+            stall_polls = 0;
+        }
+        sleep(BACKPRESSURE_POLL_INTERVAL);
+    }
+}
+
+fn wait_for_video_backpressure(
+    w: &IMFSinkWriter,
+    stream: u32,
+    cancel: Option<&AtomicBool>,
+) -> Result<()> {
+    wait_for_video_backpressure_with(cancel, || queued_video_samples(w, stream), thread::sleep)
+}
+
 pub struct Options<'a> {
     pub range: (i64, i64),
     pub w: u32,
@@ -449,44 +511,45 @@ pub fn encode(
         Audio(Error),
     }
 
-    let setup_writer =
-        |aac_bps: u32, target_channels: u32| -> std::result::Result<WriterPipeline, WriterSetupError> {
-            let w = writer(path, false, hw).map_err(WriterSetupError::Other)?;
-            let audio_bits = if !raw.has_audio {
-                0
-            } else if reencode_audio {
-                aac_bps.saturating_mul(8)
-            } else {
-                native_audio_bps.saturating_mul(8)
-            };
-            let (video, used_bitrate) = if opt.transcode {
-                let rate = bitrate(opt.rate, end - start, audio_bits, ew, eh, fps);
-                (
-                    add_video_stream(&w, ew, eh, fps, rate, opt.rate.is_some())
-                        .map_err(WriterSetupError::Other)?,
-                    rate,
-                )
-            } else {
-                (
-                    passthrough(&r, &w, VIDEO).map_err(WriterSetupError::Other)?,
-                    0,
-                )
-            };
-            let audio = if raw.has_audio {
-                Some(
-                    Sound::setup(&r, &w, reencode_audio, aac_bps, target_channels)
-                        .map_err(WriterSetupError::Audio)?,
-                )
-            } else {
-                None
-            };
-            Ok(WriterPipeline {
-                writer: w,
-                video,
-                used_bitrate,
-                audio,
-            })
+    let setup_writer = |aac_bps: u32,
+                        target_channels: u32|
+     -> std::result::Result<WriterPipeline, WriterSetupError> {
+        let w = writer(path, false, hw).map_err(WriterSetupError::Other)?;
+        let audio_bits = if !raw.has_audio {
+            0
+        } else if reencode_audio {
+            aac_bps.saturating_mul(8)
+        } else {
+            native_audio_bps.saturating_mul(8)
         };
+        let (video, used_bitrate) = if opt.transcode {
+            let rate = bitrate(opt.rate, end - start, audio_bits, ew, eh, fps);
+            (
+                add_video_stream(&w, ew, eh, fps, rate, opt.rate.is_some())
+                    .map_err(WriterSetupError::Other)?,
+                rate,
+            )
+        } else {
+            (
+                passthrough(&r, &w, VIDEO).map_err(WriterSetupError::Other)?,
+                0,
+            )
+        };
+        let audio = if raw.has_audio {
+            Some(
+                Sound::setup(&r, &w, reencode_audio, aac_bps, target_channels)
+                    .map_err(WriterSetupError::Audio)?,
+            )
+        } else {
+            None
+        };
+        Ok(WriterPipeline {
+            writer: w,
+            video,
+            used_bitrate,
+            audio,
+        })
+    };
 
     let WriterPipeline {
         writer: w,
@@ -563,6 +626,7 @@ pub fn encode(
                         from - start,
                         until - from,
                     )?;
+                    wait_for_video_backpressure(&w, video, opt.cancel)?;
                     unsafe {
                         w.WriteSample(video, &input)?;
                     }
@@ -605,7 +669,10 @@ mod tests {
             bitrate(Some(2_000_000), 5 * TICKS, 128_000, 642, 362, 30),
             1_045_818
         );
-        assert_eq!(bitrate(Some(500), 60 * TICKS, 128_000, 642, 362, 30), 16_000);
+        assert_eq!(
+            bitrate(Some(500), 60 * TICKS, 128_000, 642, 362, 30),
+            16_000
+        );
         // 10 MB target on a 0.1s clip must still respect natural / 48 Mbps ceiling.
         assert!(bitrate(Some(10_000_000), TICKS / 10, 0, 3840, 2160, 60) <= 48_000_000);
         assert_eq!(
@@ -623,9 +690,7 @@ mod tests {
 
     #[test]
     fn pad_repeats_border_pixels_for_small_frames() {
-        let frame = vec![
-            1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255,
-        ];
+        let frame = vec![1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255];
         let padded = pad(frame, 2, 2, 64, 64);
         assert_eq!(padded.len(), 64 * 64 * 4);
         // Row 0: x=0 is [1,2,3,255], x=1..64 are [4,5,6,255].
@@ -851,5 +916,48 @@ mod tests {
             dedup.dedup();
             assert_eq!(plan.len(), dedup.len(), "duplicate entry in plan {plan:?}");
         }
+    }
+
+    #[test]
+    fn video_backpressure_waits_for_drain_respects_cancel_and_ignores_stats_error() {
+        // GetStatistics failure -> proceed immediately without sleeping.
+        let mut sleeps = 0usize;
+        wait_for_video_backpressure_with(None, || None, |_| sleeps += 1).unwrap();
+        assert_eq!(sleeps, 0);
+
+        // Queue above threshold drains down to threshold after 2 sleeps.
+        let mut states = [(15u64, 10u64), (13, 12), (12, 13)].into_iter();
+        let mut slept = Vec::new();
+        wait_for_video_backpressure_with(None, || states.next(), |d| slept.push(d)).unwrap();
+        assert_eq!(slept, vec![BACKPRESSURE_POLL_INTERVAL; 2]);
+
+        // Cancel set during backpressure aborts with E_ABORT.
+        let cancel = AtomicBool::new(false);
+        let polls = std::cell::Cell::new(0usize);
+        let err = wait_for_video_backpressure_with(
+            Some(&cancel),
+            || {
+                polls.set(polls.get() + 1);
+                Some((MAX_QUEUED_VIDEO_SAMPLES + 5, 1))
+            },
+            |_| {
+                if polls.get() >= 2 {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), E_ABORT);
+        assert_eq!(polls.get(), 2);
+
+        // Stalled counter eventually breaks out instead of deadlocking forever.
+        let mut stall_sleeps = 0u32;
+        wait_for_video_backpressure_with(
+            None,
+            || Some((MAX_QUEUED_VIDEO_SAMPLES + 1, 0)),
+            |_| stall_sleeps += 1,
+        )
+        .unwrap();
+        assert_eq!(stall_sleeps, MAX_BACKPRESSURE_STALL_POLLS);
     }
 }

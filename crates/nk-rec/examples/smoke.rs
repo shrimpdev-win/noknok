@@ -204,10 +204,10 @@ fn record(target: Target, name: &str, stamp: u128, kill: bool, audio: bool) -> O
     let wall = Instant::now();
     let cpu = cpu_time()?;
     println!(
-        "{} ready={}ms warning={:?}",
+        "{} ready={}ms warnings={:?}",
         path.display(),
         init.elapsed().as_millis(),
-        rec.audio_warning()
+        rec.take_audio_warnings()
     );
     thread::sleep(Duration::from_secs(1));
     if audio {
@@ -236,8 +236,11 @@ fn record(target: Target, name: &str, stamp: u128, kill: bool, audio: bool) -> O
         "content={}x{} audio={}",
         raw.width, raw.height, raw.has_audio
     );
-    if w != ((raw.width + 1) & !1)
-        || h != ((raw.height + 1) & !1)
+    const MIN_ENCODED: u32 = 64;
+    let expected_w = (raw.width + (raw.width & 1)).max(MIN_ENCODED);
+    let expected_h = (raw.height + (raw.height & 1)).max(MIN_ENCODED);
+    if w != expected_w
+        || h != expected_h
         || !(2900..=3300).contains(&ms)
         || (frames * 1000 / 30 - ms).abs() > 2
     {

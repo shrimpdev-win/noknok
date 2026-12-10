@@ -117,6 +117,17 @@ fn validated(target: Target, monitors: &[MonitorInfo]) -> AppResult<Target> {
         }
     }
 }
+fn monitors_equal(a: &[MonitorInfo], b: &[MonitorInfo]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.id == y.id
+                && x.rect == y.rect
+                && x.work == y.work
+                && x.scale.to_bits() == y.scale.to_bits()
+                && x.primary == y.primary
+        })
+}
+
 pub fn prepare(app: &AppHandle, target: Target, direct: bool) -> AppResult<()> {
     let shell = app.state::<Shell>();
     let phase = shell.session.lock().view.phase;
@@ -124,19 +135,32 @@ pub fn prepare(app: &AppHandle, target: Target, direct: bool) -> AppResult<()> {
         return Ok(());
     }
     let monitors = windows::monitors(app)?;
-    let target = validated(target, &monitors)?;
+    let monitors_changed = {
+        let mut s = shell.session.lock();
+        let changed = !monitors_equal(&s.view.monitors, &monitors);
+        s.view.monitors = monitors.clone();
+        changed
+    };
+    let target = match validated(target, &monitors) {
+        Ok(target) => target,
+        Err(e) => {
+            if monitors_changed {
+                state::publish(app);
+            }
+            return Err(e);
+        }
+    };
     let fg = (phase == Phase::Idle).then(|| native::foreground_for_recording(app));
     let mut s = shell.session.lock();
     let save_prev = if !matches!(target, Target::Monitor { .. }) {
         s.view.settings.previous = Some(target.clone());
-        Some(s.view.settings.clone())
+        true
     } else {
-        None
+        false
     };
     if let Some(fg) = fg {
         s.foreground = fg;
     }
-    s.view.monitors = monitors.clone();
     s.view.target = Some(target);
     s.view.recording_mic = s.view.settings.mic;
     s.meter = None;
@@ -149,8 +173,10 @@ pub fn prepare(app: &AppHandle, target: Target, direct: bool) -> AppResult<()> {
         s.view.phase = Phase::Countdown;
     }
     drop(s);
-    if let Some(prev_settings) = save_prev {
-        if let Err(e) = settings_store::save(&prev_settings) {
+    if save_prev {
+        if let Err(e) = settings_store::save_latest(|| {
+            app.state::<Shell>().session.lock().view.settings.clone()
+        }) {
             log::warn!("previous target save failed: {e}");
         }
     }
@@ -205,7 +231,7 @@ fn begin(app: &AppHandle) -> AppResult<()> {
     windows::hide_selection(app);
     native::restore_focus(fg);
     let fmt = state::format(&settings);
-    let hint = settings.excluded_hint_count < 3;
+    let hint = settings.excluded_hint_count < 3 && native::capture_exclusion_supported();
     let result = (|| {
         windows::recording(app, &target, hint)?;
         let out_path = files::new_recovery_path()?;
@@ -221,6 +247,7 @@ fn begin(app: &AppHandle) -> AppResult<()> {
         };
         let rec = nk_rec::start(request).inspect_err(|_| files::remove_recovery(&out_path))?;
         let warnings = rec.take_audio_warnings();
+        let show_hint = hint && native::capture_exclusion_supported();
         let mut s = shell.session.lock();
         let initial_warnings: Vec<AppError> = warnings
             .iter()
@@ -232,18 +259,17 @@ fn begin(app: &AppHandle) -> AppResult<()> {
         s.raw_path = Some(out_path);
         s.view.phase = Phase::Recording;
         s.view.effective_format = fmt;
-        s.view.show_excluded_hint = hint;
+        s.view.show_excluded_hint = show_hint;
         s.view.recording_mic = settings.mic;
         s.view.recording_warnings = initial_warnings.clone();
-        let save_hint = if hint {
+        if show_hint {
             s.view.settings.excluded_hint_count += 1;
-            Some(s.view.settings.clone())
-        } else {
-            None
-        };
+        }
         drop(s);
-        if let Some(updated) = save_hint {
-            if let Err(e) = settings_store::save(&updated) {
+        if show_hint {
+            if let Err(e) = settings_store::save_latest(|| {
+                app.state::<Shell>().session.lock().view.settings.clone()
+            }) {
                 state::error(app, "other", e);
             }
         }
@@ -337,11 +363,18 @@ pub fn cancel(app: &AppHandle) -> AppResult<()> {
     s.generation += 1;
     let path = s.raw_path.take();
     drop(s);
-    rec.cancel();
-    if let Some(p) = path {
-        files::remove_recovery(&p)
-    }
     state::set_idle(app);
+    if let Err(e) = std::thread::Builder::new()
+        .name("nk-cancel".into())
+        .spawn(move || {
+            rec.cancel();
+            if let Some(p) = path {
+                files::remove_recovery(&p);
+            }
+        })
+    {
+        log::warn!("cancel worker spawn failed: {e}");
+    }
     Ok(())
 }
 
@@ -389,16 +422,19 @@ pub fn stop(app: &AppHandle) -> AppResult<()> {
         .unwrap_or_else(|| s.view.settings.clone());
     settings.language.clone_from(&s.view.settings.language);
     s.view.phase = Phase::Saving;
+    let cancel_guard = crate::output::ExportCancelGuard::install(app, &mut s);
     drop(s);
     windows::hide_recording(app);
     state::publish(app);
     let app = app.clone();
     std::thread::spawn(move || {
         let mut guard = SavingGuard::new(app.clone());
-        let result = rec
-            .stop()
-            .and_then(|raw| crate::output::save_raw(&app, raw, &settings));
-        let _ = crate::output::finish(&app, result, false, None);
+        let result = rec.stop().and_then(|raw| {
+            crate::output::save_raw(&app, raw, &settings, Some(cancel_guard.token()))
+        });
+        drop(cancel_guard);
+        let rescan = result.is_err();
+        let _ = crate::output::finish(&app, result, rescan, None);
         guard.disarm();
     });
     Ok(())

@@ -420,13 +420,21 @@ pub fn encode(
         workers,
         cancel,
         |submit| {
-            sampled_frames(raw, range, (s.w, s.h), fps, progress, cancel, |index, cur| {
-                if let Some(delta) = changed(&prev, &cur, w as usize, h as usize) {
-                    submit(patch(&prev, &cur, w as usize, delta, centis(index, fps)))?;
-                }
-                prev = cur;
-                Ok(())
-            })
+            sampled_frames(
+                raw,
+                range,
+                (s.w, s.h),
+                fps,
+                progress,
+                cancel,
+                |index, cur| {
+                    if let Some(delta) = changed(&prev, &cur, w as usize, h as usize) {
+                        submit(patch(&prev, &cur, w as usize, delta, centis(index, fps)))?;
+                    }
+                    prev = cur;
+                    Ok(())
+                },
+            )
         },
         |item| writer.push(item),
     )?;
@@ -513,6 +521,19 @@ mod tests {
         .unwrap();
         assert!(writer.pending.is_some());
         writer.finish_pending(10).unwrap();
+        assert!(writer.pending.is_none());
+
+        let mut file = writer.enc.into_inner().unwrap().into_inner().unwrap();
+        std::io::Seek::rewind(&mut file).unwrap();
+        let mut decoder = gif::DecodeOptions::new().read_info(file).unwrap();
+        assert_eq!((decoder.width(), decoder.height()), (4, 4));
+        let decoded = decoder
+            .read_next_frame()
+            .unwrap()
+            .expect("expected single decoded GIF frame");
+        assert_eq!((decoded.width, decoded.height), (4, 4));
+        assert_eq!(decoded.delay, 10);
+        assert!(decoder.read_next_frame().unwrap().is_none());
     }
 
     #[test]

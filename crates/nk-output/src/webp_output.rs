@@ -2,8 +2,7 @@ use crate::{animation::sampled_frames, check_cancel, failure};
 use nk_types::{AppResult, RawClip};
 use std::{fs, path::Path, sync::atomic::AtomicBool};
 use webp_animation::{
-    ColorMode, Encoder, EncoderOptions, EncodingConfig, EncodingType, LossyEncodingConfig,
-    WebPData,
+    ColorMode, Encoder, EncoderOptions, EncodingConfig, EncodingType, LossyEncodingConfig, WebPData,
 };
 
 const MAX_WEBP_DIMENSION: u32 = 16_383;

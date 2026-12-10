@@ -1,11 +1,38 @@
-.content {padding-inline:18px;scrollbar-gutter:stable}
-#directory {max-width:68%;display:block;text-align:right;line-height:34px}
-#hotkeys button,#directory {background:var(--soft)}
-#hotkeys button[aria-pressed=true] {outline:2px solid var(--ink)}
-.section-row {margin:14px 0 4px}
-.section-row .section {margin:0}
-#reset-hotkeys {min-height:26px;padding:0 8px;font-size:12px;color:var(--muted)}
-#reset-hotkeys:hover {color:var(--ink)}
-#status,#conflicts {margin:6px 0}
-#status {position:sticky;top:6px;z-index:5;border:1px solid var(--line);box-shadow:var(--shadow)}
+/* Opaque settings window: square corners, clear titlebar, readable section headers. */
+.window {border-radius:0;border:0;background:var(--surface)}
+.titlebar {min-height:48px;padding:6px 8px 6px 18px;background:var(--surface)}
+.titlebar h1 {font-size:16px;font-weight:650;letter-spacing:-.01em}
+.content {padding:0 18px 18px;scrollbar-gutter:stable}
+.section {margin:20px 0 4px;font-size:12px;font-weight:700;letter-spacing:.02em;color:var(--muted)}
+.field {min-height:44px}
+.field>span:first-child {font-size:14px}
 
+/* Status line (sticky) with the hotkey undo action next to it. */
+#status-bar {position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;background:var(--surface)}
+#status-bar:has(> :not([hidden])) {padding:8px 0}
+#status {flex:1;min-width:0;border:1px solid var(--line);box-shadow:var(--shadow-pop,var(--shadow))}
+#undo-hotkeys {flex:none;min-height:32px;padding:0 12px;border-radius:var(--r-pill,999px);background:var(--soft);border:0;color:var(--ink);font-size:13px;font-weight:600}
+#undo-hotkeys:hover {background:var(--control-hover)}
+#conflicts {margin:6px 0}
+
+/* Save folder: middle ellipsis keeps the last folder name visible. */
+#directory {max-width:68%;min-height:32px;padding:0 10px;justify-content:flex-end;font-size:13px;background:var(--control,var(--soft));border:1px solid var(--line-strong,var(--line))}
+#directory:hover {background:var(--control-hover,var(--soft))}
+
+/* Shortcut buttons. Waiting-for-input is vermilion dashed + glow, distinct from the cobalt focus ring. */
+#hotkeys button {min-height:32px;min-width:96px;padding:0 10px;font-size:13px;background:var(--control,var(--soft));border:1px solid var(--line-strong,var(--line))}
+#hotkeys button:hover {background:var(--control-hover,var(--soft))}
+#hotkeys button[aria-pressed=true] {border:1px dashed var(--rec);background:var(--rec-soft,color-mix(in srgb,var(--rec) 12%,transparent));color:var(--rec-text);font-weight:600;box-shadow:0 0 0 3px var(--rec-soft,color-mix(in srgb,var(--rec) 12%,transparent))}
+
+.section-row {margin:20px 0 4px}
+.section-row .section {margin:0}
+/* Tonal pill: borderless, quiet until armed. */
+#reset-hotkeys {min-height:32px;padding:0 12px;border-radius:var(--r-pill,999px);font-size:12px;background:var(--soft);border:0;color:var(--ink)}
+#reset-hotkeys:hover {background:var(--control-hover)}
+#reset-hotkeys[data-armed],#reset-hotkeys[data-armed]:hover {color:var(--rec-text);font-weight:600;background:var(--rec-soft,color-mix(in srgb,var(--rec) 12%,transparent))}
+
+/* Swiss grid: every dropdown trigger shares one right-aligned column width. */
+#prefs .dropdown-trigger {min-width:118px;justify-content:space-between}
+/* Audio overriding the format is information, not an error: no strike-through. */
+#prefs .dropdown-trigger[data-audio-override="true"] .dd-label {text-decoration:none;color:var(--muted)}
+#prefs [data-sound-note].audio-note-active {color:var(--muted);font-weight:500}

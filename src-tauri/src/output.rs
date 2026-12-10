@@ -3,7 +3,7 @@ use crate::state::{self, Shell};
 use nk_output::files;
 use nk_types::*;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -52,13 +52,36 @@ fn encode(
     Ok(clip)
 }
 
-pub fn save_raw(app: &AppHandle, mut raw: RawClip, settings: &Settings) -> AppResult<ClipResult> {
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(Ordering::Acquire))
+}
+
+pub fn save_raw(
+    app: &AppHandle,
+    raw: RawClip,
+    settings: &Settings,
+    cancel: Option<&AtomicBool>,
+) -> AppResult<ClipResult> {
+    let local_guard = if cancel.is_none() {
+        let shell = app.state::<Shell>();
+        let mut s = shell.session.lock();
+        Some(ExportCancelGuard::install(app, &mut s))
+    } else {
+        None
+    };
+    let cancel = cancel.or_else(|| local_guard.as_ref().map(ExportCancelGuard::token));
+    if is_cancelled(cancel) {
+        return Err(nk_output::CANCELLED_ERROR.into());
+    }
     let format = if raw.has_audio {
         Format::Mp4
     } else {
         state::format(settings)
     };
     let save_dir = files::validate_save_dir(&dir(settings))?;
+    if is_cancelled(cancel) {
+        return Err(nk_output::CANCELLED_ERROR.into());
+    }
     let out = files::next_output_path(
         &save_dir,
         format,
@@ -75,14 +98,45 @@ pub fn save_raw(app: &AppHandle, mut raw: RawClip, settings: &Settings) -> AppRe
     if std::fs::hard_link(&recovery, &staging).is_err() {
         std::fs::copy(&recovery, &staging).map_err(|e| format!("복구 원본 보존 실패 ({e})"))?;
     }
-    let prev_clip = app.state::<Shell>().session.lock().view.last_clip.take();
-    if let Some(prev) = prev_clip {
-        let _ = app.asset_protocol_scope().forbid_file(&prev.path);
-        state::publish(app);
+    let staging_stamp = std::fs::metadata(&staging).ok().map(|m| {
+        (
+            m.len(),
+            std::os::windows::fs::MetadataExt::last_write_time(&m),
+        )
+    });
+    let mut encode_raw = raw.clone();
+    encode_raw.path = staging.clone();
+    // Encode from the recovery staging copy first so failures/cancellations keep last/ and last_clip intact.
+    let mut clip = match encode(app, &encode_raw, settings, format, out, None, cancel) {
+        Ok(clip) => clip,
+        Err(e) => {
+            let _ = std::fs::remove_file(&staging);
+            let _ = std::fs::remove_file(staging.with_file_name("poster.png"));
+            return Err(e);
+        }
+    };
+    let kept_raw = match files::keep_as_last(&staging) {
+        Ok(path) => path,
+        Err(e) => {
+            let _ = std::fs::remove_file(&staging);
+            let _ = std::fs::remove_file(staging.with_file_name("poster.png"));
+            return Err(e);
+        }
+    };
+    let kept_stamp = std::fs::metadata(&kept_raw).ok().map(|m| {
+        (
+            m.len(),
+            std::os::windows::fs::MetadataExt::last_write_time(&m),
+        )
+    });
+    if staging_stamp.is_none() || staging_stamp != kept_stamp {
+        nk_output::refresh_poster_stamp(&encode_raw, &kept_raw);
     }
-    raw.path = files::keep_as_last(&staging)?;
-    let mut clip = encode(app, &raw, settings, format, out, None, None)?;
-    clip.raw_path = raw.path;
+    let kept_poster = kept_raw.with_file_name("poster.png");
+    if kept_poster.exists() {
+        clip.poster_path = kept_poster;
+    }
+    clip.raw_path = kept_raw;
     clip.raw_duration_ms = raw.duration_ms;
     files::remove_recovery(&recovery);
     Ok(clip)
@@ -96,11 +150,12 @@ pub fn finish(
 ) -> AppResult<ClipResult> {
     let shell = app.state::<Shell>();
     let _guard = shell.actions.lock();
+    let quit_after_save = shell.session.lock().quit_after_save;
     let is_cancelled = matches!(&result, Err(e) if e == nk_output::CANCELLED_ERROR);
-    if (result.is_err() && !is_cancelled) || rescan_recovery {
+    if !quit_after_save && ((result.is_err() && !is_cancelled) || rescan_recovery) {
         let recovery = files::scan_recovery();
         shell.session.lock().view.recovery = recovery;
-    } else {
+    } else if !quit_after_save {
         let existing_path = shell
             .session
             .lock()
@@ -121,7 +176,6 @@ pub fn finish(
             }
         }
     }
-    let quit_after_save = shell.session.lock().quit_after_save;
     let published = match result {
         Ok(mut clip) => {
             if shell.session.lock().view.settings.auto_copy {
@@ -133,30 +187,31 @@ pub fn finish(
                 }
             }
             if quit_after_save {
-                let prev_path = {
+                let prev = {
                     let mut s = shell.session.lock();
                     s.view.phase = Phase::Idle;
-                    s.view.last_clip.take().map(|c| c.path)
+                    s.view.last_clip.take()
                 };
-                if let Some(old_path) = prev_path {
-                    let _ = app.asset_protocol_scope().forbid_file(&old_path);
+                if let Some(old) = prev {
+                    for path in [&old.path, &old.raw_path, &old.poster_path] {
+                        let _ = app.asset_protocol_scope().forbid_file(path);
+                    }
                 }
                 Ok(clip)
             } else {
-                let (rev, prev_path) = {
+                let (rev, prev) = {
                     let mut s = shell.session.lock();
                     s.clip_revision += 1;
-                    let prev = s
-                        .view
-                        .last_clip
-                        .as_ref()
-                        .map(|c| c.path.clone())
-                        .filter(|p| p != &clip.path);
-                    (s.clip_revision, prev)
+                    (s.clip_revision, s.view.last_clip.clone())
                 };
                 clip.revision = rev;
-                if let Some(old_path) = prev_path {
-                    let _ = app.asset_protocol_scope().forbid_file(&old_path);
+                if let Some(old) = prev {
+                    let keep = [&clip.path, &clip.raw_path, &clip.poster_path];
+                    for path in [&old.path, &old.raw_path, &old.poster_path] {
+                        if !keep.contains(&path) {
+                            let _ = app.asset_protocol_scope().forbid_file(path);
+                        }
+                    }
                 }
                 for path in [&clip.path, &clip.raw_path, &clip.poster_path] {
                     let _ = app.asset_protocol_scope().allow_file(path);
@@ -168,21 +223,24 @@ pub fn finish(
             }
         }
         Err(e) if e == nk_output::CANCELLED_ERROR => {
-            shell.session.lock().quit_after_save = false;
-            state::set_idle_show_pill(app, false);
+            if quit_after_save {
+                shell.session.lock().view.phase = Phase::Idle;
+            } else {
+                state::set_idle_show_pill(app, false);
+            }
             Err(e)
         }
         Err(e) => {
             shell.session.lock().quit_after_save = false;
             state::set_idle_show_pill(app, true);
-            let (code, detail, scope) = if e.contains("파일이 다른 프로그램에서 사용 중") {
-                ("file-in-use", "파일이 다른 프로그램에서 사용 중", Some("trim"))
+            let (code, detail) = if e.contains("파일이 다른 프로그램에서 사용 중") {
+                ("file-in-use", "파일이 다른 프로그램에서 사용 중")
             } else if e.starts_with("저장 폴더") {
-                ("save-dir", e.as_str(), error_scope)
+                ("save-dir", e.as_str())
             } else {
-                ("encode", e.as_str(), error_scope)
+                ("encode", e.as_str())
             };
-            Err(state::error_in(app, scope, code, detail))
+            Err(state::error_in(app, error_scope, code, detail))
         }
     };
     if shell.session.lock().quit_after_save {
@@ -191,9 +249,24 @@ pub fn finish(
     published
 }
 
-struct ExportCancelGuard {
+pub(crate) struct ExportCancelGuard {
     app: AppHandle,
     token: Arc<AtomicBool>,
+}
+
+impl ExportCancelGuard {
+    pub(crate) fn install(app: &AppHandle, s: &mut state::Session) -> Self {
+        let token = Arc::new(AtomicBool::new(false));
+        s.active_export_cancel = Some(token.clone());
+        Self {
+            app: app.clone(),
+            token,
+        }
+    }
+
+    pub(crate) fn token(&self) -> &AtomicBool {
+        self.token.as_ref()
+    }
 }
 
 impl Drop for ExportCancelGuard {
@@ -269,16 +342,7 @@ pub fn export(app: &AppHandle, job: Export) -> AppResult<ClipResult> {
             ));
         }
         s.view.phase = Phase::Saving;
-        let cancel_guard = if matches!(job, Export::Trim(..)) {
-            let token = Arc::new(AtomicBool::new(false));
-            s.active_export_cancel = Some(token.clone());
-            Some(ExportCancelGuard {
-                app: app.clone(),
-                token,
-            })
-        } else {
-            None
-        };
+        let cancel_guard = ExportCancelGuard::install(app, &mut s);
         let v = s.view.clone();
         drop(s);
         state::publish(app);
@@ -286,86 +350,100 @@ pub fn export(app: &AppHandle, job: Export) -> AppResult<ClipResult> {
     };
     let mut phase_guard = ExportPhaseGuard::new(app.clone(), error_scope);
     let is_recovery = matches!(job, Export::Recovery);
-    let result = (move || {
-        if let Export::Recovery = job {
+    let result = (|| match job {
+        Export::Recovery => {
             let item = view.recovery.ok_or("복구할 녹화 없음")?;
             let raw_meta = item.raw.clone();
-            let mut clip = save_raw(app, item.raw, &view.settings)?;
-            let staging = clip.raw_path.with_file_name("recovered.mp4");
-            let prepared = if clip.format == Format::Mp4
-                && !view.settings.half_size
-                && view.settings.target_bytes.is_none()
-            {
-                std::fs::copy(&clip.path, &staging)
-                    .map(|_| nk_output::refresh_poster_stamp(&raw_meta, &staging))
-                    .map_err(|e| e.to_string())
-            } else {
-                let mut repair_src = raw_meta;
-                repair_src.path = clip.raw_path.clone();
-                nk_output::repair_to_seekable_mp4(&repair_src, &staging)
-            };
-            match prepared.and_then(|_| files::keep_as_last(&staging)) {
-                Ok(clean_raw) => {
-                    let new_poster = clean_raw.with_file_name("poster.png");
-                    if new_poster.exists() {
-                        clip.poster_path = new_poster;
-                    }
-                    clip.raw_path = clean_raw;
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_file(&staging);
-                    log::warn!("recovery clean raw copy skipped: {e}");
-                }
-            }
-            return Ok(clip);
-        }
-        let clip = view.last_clip.ok_or("저장된 녹화 없음")?;
-        let raw = nk_output::probe(&clip.raw_path)?;
-        match job {
-            Export::Trim(start, end, save_as_new) => {
-                if end > raw.duration_ms.saturating_add(250) {
-                    return Err("자를 시간 범위 오류".into());
-                }
-                let end = end.min(raw.duration_ms);
-                if start >= end {
-                    return Err("자를 시간 범위 오류".into());
-                }
-                let folder =
-                    files::validate_save_dir(clip.path.parent().ok_or("저장 폴더 없음")?)?;
-                let out_path = if save_as_new {
-                    files::next_output_path(
-                        &folder,
-                        clip.format,
-                        Language::resolve(&view.settings.language).name(),
-                    )?
+            let mut clip = save_raw(app, item.raw, &view.settings, Some(cancel_guard.token()))?;
+            if !is_cancelled(Some(cancel_guard.token())) {
+                let staging = clip.raw_path.with_file_name("recovered.mp4");
+                let prepared = if clip.format == Format::Mp4
+                    && !view.settings.half_size
+                    && view.settings.target_bytes.is_none()
+                {
+                    std::fs::copy(&clip.path, &staging)
+                        .map(|_| nk_output::refresh_poster_stamp(&raw_meta, &staging))
+                        .map_err(|e| e.to_string())
                 } else {
-                    let file_name = clip.path.file_name().ok_or("저장 폴더 경로 오류")?;
-                    folder.join(file_name)
+                    let mut repair_src = raw_meta;
+                    repair_src.path = clip.raw_path.clone();
+                    nk_output::repair_to_seekable_mp4(&repair_src, &staging)
                 };
-                // finalize atomically publishes its temporary output at this path.
-                encode(
-                    app,
-                    &raw,
-                    &view.settings,
-                    clip.format,
-                    out_path,
-                    Some((start, end)),
-                    cancel_guard.as_ref().map(|g| g.token.as_ref()),
-                )
+                match prepared.and_then(|_| files::keep_as_last(&staging)) {
+                    Ok(clean_raw) => {
+                        let new_poster = clean_raw.with_file_name("poster.png");
+                        if new_poster.exists() {
+                            clip.poster_path = new_poster;
+                        }
+                        clip.raw_path = clean_raw;
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&staging);
+                        log::warn!("recovery clean raw copy skipped: {e}");
+                    }
+                }
             }
-            Export::Mp4 => {
-                let folder =
-                    files::validate_save_dir(clip.path.parent().ok_or("저장 폴더 없음")?)?;
-                let path = files::next_output_path(
+            Ok(clip)
+        }
+        Export::Trim(start, end, save_as_new) => {
+            let clip = view.last_clip.ok_or("저장된 녹화 없음")?;
+            let raw = nk_output::probe(&clip.raw_path)?;
+            if end > raw.duration_ms.saturating_add(250) {
+                return Err("자를 시간 범위 오류".into());
+            }
+            let end = end.min(raw.duration_ms);
+            if start >= end {
+                return Err("자를 시간 범위 오류".into());
+            }
+            if is_cancelled(Some(cancel_guard.token())) {
+                return Err(nk_output::CANCELLED_ERROR.into());
+            }
+            let folder = files::validate_save_dir(clip.path.parent().ok_or("저장 폴더 없음")?)?;
+            let out_path = if save_as_new {
+                files::next_output_path(
                     &folder,
-                    Format::Mp4,
+                    clip.format,
                     Language::resolve(&view.settings.language).name(),
-                )?;
-                encode(app, &raw, &view.settings, Format::Mp4, path, None, None)
+                )?
+            } else {
+                let file_name = clip.path.file_name().ok_or("저장 폴더 경로 오류")?;
+                folder.join(file_name)
+            };
+            // finalize atomically publishes its temporary output at this path.
+            encode(
+                app,
+                &raw,
+                &view.settings,
+                clip.format,
+                out_path,
+                Some((start, end)),
+                Some(cancel_guard.token()),
+            )
+        }
+        Export::Mp4 => {
+            let clip = view.last_clip.ok_or("저장된 녹화 없음")?;
+            let raw = nk_output::probe(&clip.raw_path)?;
+            if is_cancelled(Some(cancel_guard.token())) {
+                return Err(nk_output::CANCELLED_ERROR.into());
             }
-            Export::Recovery => Err("복구 작업 오류".into()),
+            let folder = files::validate_save_dir(clip.path.parent().ok_or("저장 폴더 없음")?)?;
+            let path = files::next_output_path(
+                &folder,
+                Format::Mp4,
+                Language::resolve(&view.settings.language).name(),
+            )?;
+            encode(
+                app,
+                &raw,
+                &view.settings,
+                Format::Mp4,
+                path,
+                None,
+                Some(cancel_guard.token()),
+            )
         }
     })();
+    drop(cancel_guard);
     let finished = finish(app, result, is_recovery, error_scope);
     phase_guard.disarm();
     finished

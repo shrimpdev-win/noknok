@@ -4,7 +4,7 @@ import {dropdowns} from './dropdown.js';
 export const formatLabels = {gif:'GIF', webp:'WebP', mp4:'MP4'};
 export const formatFields = `
 <label class="field" data-format-field><span data-i18n="pref.format">형식</span><span data-audio-note hidden></span><select hidden name="format" data-pref="format"><option value="gif">GIF</option><option value="webp">WebP</option><option value="mp4">MP4</option></select></label>
-<label class="field"><span data-i18n="pref.target">목표 용량</span><select hidden data-target><option value="" data-i18n="pref.none">없음</option><option value="2000000">2MB</option><option value="10000000">10MB</option><option value="custom" data-i18n="pref.custom">직접 입력</option></select></label>
+<label class="field"><span data-i18n="pref.target">목표 용량</span><select hidden data-target><option value="" data-i18n="pref.none">없음</option><option value="2000000">2MB</option><option value="5000000">5MB</option><option value="10000000">10MB</option><option value="25000000">25MB</option><option value="custom" data-i18n="pref.custom">직접 입력</option></select></label>
 <label class="field" data-custom hidden><span data-i18n="pref.customMB">직접 입력 (MB)</span><input type="number" min=".01" max="4000" step="any" data-i18n-aria="pref.targetMB" aria-label="목표 용량 MB"></label>
 <p class="muted" data-custom-note role="status" hidden></p>`;
 export const toggle = key => '<label class="field"><span data-i18n="pref.'+key+'">'+t('pref.'+key)+'</span><input type="checkbox" data-pref="'+key+'"></label>';
@@ -14,7 +14,7 @@ export function preferences(root, {onCustomFocus, onDropdownToggle} = {}) {
     onOpen: () => onDropdownToggle?.(true),
     onClose: () => onDropdownToggle?.(false),
   });
-  const isStandardTarget = bytes => [null,2000000,10000000].includes(bytes ?? null);
+  const isStandardTarget = bytes => [null,2000000,5000000,10000000,25000000].includes(bytes ?? null);
   let customMode=false, reverting=false, customErrorActive=false;
   const target=root.querySelector('[data-target]');
   const formatSelect=root.querySelector('select[name="format"]');

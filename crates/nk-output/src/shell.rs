@@ -133,9 +133,9 @@ fn has_same_parent(abs_paths: &[PathBuf]) -> bool {
     else {
         return false;
     };
-    abs_paths
-        .iter()
-        .all(|p| p.parent().map(crate::normalize_path_key).as_deref() == Some(first_parent.as_str()))
+    abs_paths.iter().all(|p| {
+        p.parent().map(crate::normalize_path_key).as_deref() == Some(first_parent.as_str())
+    })
 }
 
 fn data(paths: &[PathBuf]) -> Result<IDataObject> {
@@ -422,7 +422,7 @@ fn drag_failure(e: impl std::fmt::Display) -> String {
     "끌어 놓기 중단".into()
 }
 
-pub fn start_drag(_hwnd: isize, path: &Path, poster: Option<&Path>) -> AppResult<bool> {
+pub fn start_drag(path: &Path, poster: Option<&Path>) -> AppResult<bool> {
     let _ole = Ole::start().map_err(drag_failure)?;
     let obj = data(&[path.to_owned()]).map_err(drag_failure)?;
     if let Some(p) = poster {
@@ -485,7 +485,11 @@ mod tests {
         assert!(seen.load(Ordering::Relaxed));
         assert_eq!(continue_drag(true, MK_LBUTTON, &seen), DRAGDROP_S_CANCEL);
         assert_eq!(
-            continue_drag(false, MODIFIERKEYS_FLAGS(MK_LBUTTON.0 | MK_RBUTTON.0), &seen),
+            continue_drag(
+                false,
+                MODIFIERKEYS_FLAGS(MK_LBUTTON.0 | MK_RBUTTON.0),
+                &seen
+            ),
             DRAGDROP_S_CANCEL
         );
         assert_eq!(continue_drag(false, MK_RBUTTON, &seen), DRAGDROP_S_CANCEL);

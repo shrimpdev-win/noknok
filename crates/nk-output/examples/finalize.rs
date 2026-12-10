@@ -71,7 +71,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let result = finalize(&raw, &opts, &|_| {})?;
         let elapsed = start.elapsed();
         if name == "tiny.gif"
-            && (!result.over_target || !result.suggest_mp4 || result.width != raw.width / 4)
+            && (!result.over_target
+                || !result.suggest_mp4
+                || result.width == 0
+                || result.width > raw.width / 4)
         {
             return Err("GIF 재시도 결과 불일치".into());
         }

@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   check:
-    name: UI, Clippy & Rust Tests (Windows)
+    name: UI, Format, Clippy & Rust Tests (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +28,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
@@ -46,8 +46,11 @@ jobs:
             throw "THIRD_PARTY_LICENSES.txt must stay pure ASCII with zero braces (nonAscii=$nonAscii, braces=$braces)"
           }
 
+      - name: Cargo fmt (check only)
+        run: cargo fmt --all -- --check
+
       - name: Cargo clippy (workspace, warnings denied)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Cargo test (workspace)
-        run: cargo test --workspace
+        run: cargo test --locked --workspace

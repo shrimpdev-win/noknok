@@ -1,4 +1,6 @@
 // Keep the select as the form model and render its popup in this WebView.
+import {iconHtml} from './icons.js';
+
 export function dropdowns(root, hooks = {}) {
   const menu = document.createElement('div');
   menu.id = 'preference-options';
@@ -7,7 +9,7 @@ export function dropdowns(root, hooks = {}) {
   menu.setAttribute('role', 'listbox');
   menu.hidden = true;
   document.body.append(menu);
-  let open = null, active = 0;
+  let open = null, active = 0, typed = '', typedAt = 0;
 
   function close(restore = false, silent = false) {
     if (!open) return;
@@ -57,11 +59,16 @@ export function dropdowns(root, hooks = {}) {
     close(false, true);
     open = entry;
     const {button, select, label} = entry;
+    typed = '';
     menu.replaceChildren(...Array.from(select.options, (option, i) => {
       const item = document.createElement('div');
       item.id = 'preference-option-' + i;
       item.setAttribute('role', 'option');
-      item.textContent = option.text;
+      item.innerHTML = '<span class="dd-check" aria-hidden="true">' + iconHtml('check') + '</span>';
+      const text = document.createElement('span');
+      text.className = 'dd-label';
+      text.textContent = option.text;
+      item.append(text);
       item.onpointerenter = () => highlight(i);
       item.onclick = () => choose(i);
       return item;
@@ -90,8 +97,15 @@ export function dropdowns(root, hooks = {}) {
     button.setAttribute('aria-expanded', 'false');
     button.id = 'preference-value-' + i;
     button.setAttribute('aria-labelledby', label.id + ' ' + button.id);
+    const text = document.createElement('span');
+    text.className = 'dd-label';
+    const chevron = document.createElement('span');
+    chevron.className = 'dd-chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    chevron.innerHTML = iconHtml('down');
+    button.append(text, chevron);
     select.before(button);
-    const entry = {select, label, button};
+    const entry = {select, label, button, text};
     button.onclick = () => open === entry ? close(true) : show(entry, select.selectedIndex);
     button.onkeydown = e => {
       if (!['ArrowDown','ArrowUp','Home','End'].includes(e.key)) return;
@@ -101,10 +115,10 @@ export function dropdowns(root, hooks = {}) {
     return entry;
   });
   function refresh() {
-    for (const {button, select} of entries) button.textContent = select.selectedOptions[0]?.text || '';
+    for (const {text, select} of entries) text.textContent = select.selectedOptions[0]?.text || '';
     if (open) {
       Array.from(menu.children).forEach((item, i) => {
-        item.textContent = open.select.options[i].text;
+        item.querySelector('.dd-label').textContent = open.select.options[i].text;
         item.setAttribute('aria-selected', i === open.select.selectedIndex);
       });
       position();
@@ -112,7 +126,31 @@ export function dropdowns(root, hooks = {}) {
       menu.replaceChildren();
     }
   }
+  // First-letter typeahead: printable keys jump to the next matching option.
+  function typeahead(key) {
+    const now = Date.now();
+    typed = now - typedAt > 700 ? key : typed + key;
+    typedAt = now;
+    const query = typed.toLocaleLowerCase();
+    const items = Array.from(menu.children);
+    const label = i => items[i].textContent.trim().toLocaleLowerCase();
+    // Repeating one character cycles through options that start with it.
+    const cycling = query.length > 1 && [...query].every(ch => ch === query[0]);
+    const needle = cycling ? query[0] : query;
+    const start = needle.length === 1 ? active + 1 : active;
+    for (let n = 0; n < items.length; n++) {
+      const i = (start + n) % items.length;
+      if (label(i).startsWith(needle)) return highlight(i);
+    }
+  }
   menu.onkeydown = e => {
+    const printable = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (printable && (e.key !== ' ' || (typed && Date.now() - typedAt <= 700))) {
+      typeahead(e.key);
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     switch (e.key) {
       case 'ArrowDown': highlight(active + 1); break;
       case 'ArrowUp': highlight(active - 1); break;

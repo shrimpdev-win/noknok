@@ -11,7 +11,7 @@ use windows::{core::Result, Win32::Media::MediaFoundation::*};
 fn make(path: &Path, hardware: bool, bench: bool) -> Result<()> {
     let writer = mp4::writer(path, true, hardware)?;
     let (w, h) = if bench { (800, 600) } else { (642, 362) };
-    let video = mp4::add_video(&writer, w, h, 30, 4_000_000)?;
+    let video = mp4::add_video_stream(&writer, w, h, 30, 4_000_000, false)?;
     let pcm = mp4::audio_type(MFAudioFormat_PCM, 48000, 2, 192000)?;
     let aac = mp4::audio_type(MFAudioFormat_AAC, 48000, 2, 16000)?;
     unsafe {

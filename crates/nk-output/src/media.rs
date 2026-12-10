@@ -238,9 +238,7 @@ pub fn rgb_reader(path: &Path) -> Result<IMFSourceReader> {
 pub fn seek(r: &IMFSourceReader, time: i64) -> Result<()> {
     if time > 0 {
         if let Err(e) = unsafe { r.SetCurrentPosition(&GUID::zeroed(), &time.into()) } {
-            log::warn!(
-                "Media Foundation seek to {time} failed, falling back to linear scan: {e}"
-            );
+            log::warn!("Media Foundation seek to {time} failed, falling back to linear scan: {e}");
         }
     }
     Ok(())
@@ -408,8 +406,8 @@ pub fn resize(src: &[u8], w: u32, h: u32, ow: u32, oh: u32) -> Vec<u8> {
                 .min(w as u64);
             let mut sum = [0u64; 3];
             for sy in y0..y1 {
-                let row_slice = &src
-                    [((sy * w as u64 + x0) * 4) as usize..((sy * w as u64 + x1) * 4) as usize];
+                let row_slice =
+                    &src[((sy * w as u64 + x0) * 4) as usize..((sy * w as u64 + x1) * 4) as usize];
                 for p in row_slice.as_chunks::<4>().0 {
                     for k in 0..3 {
                         sum[k] += u64::from(p[k]);

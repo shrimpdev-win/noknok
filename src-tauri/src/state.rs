@@ -111,14 +111,9 @@ pub fn publish(app: &AppHandle) {
         let _guard = PUBLISH_LOCK.lock();
         let phase = app.state::<Shell>().session.lock().view.phase;
         log::info!("state {:?}", phase);
-        crate::hotkeys::escape(
-            app,
-            matches!(phase, Phase::Selecting | Phase::Countdown),
-        );
-        let pause_conflict = crate::hotkeys::recording_pause(
-            app,
-            matches!(phase, Phase::Recording | Phase::Paused),
-        );
+        crate::hotkeys::escape(app, matches!(phase, Phase::Selecting | Phase::Countdown));
+        let pause_conflict =
+            crate::hotkeys::recording_pause(app, matches!(phase, Phase::Recording | Phase::Paused));
         let view = snapshot(app);
         let _ = app.emit("state", &view);
         if let Err(e) = crate::tray::refresh(app, &view) {

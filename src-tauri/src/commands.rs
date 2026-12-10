@@ -54,7 +54,6 @@ macro_rules! command {
 command!(start_select, recording::start_select, "capture");
 command!(cancel_select, recording::cancel_select, "capture");
 command!(start_previous, recording::previous, "capture");
-command!(start_fullscreen, recording::fullscreen, "capture");
 command!(toggle_pause, recording::pause, "capture");
 command!(stop_recording, recording::stop, "capture");
 command!(cancel_recording, recording::cancel, "capture");
@@ -62,10 +61,7 @@ command!(recovery_discard, output::discard, "other");
 command!(pill_tray_hide, windows::tray_hide_pill, "other");
 
 #[tauri::command]
-pub async fn get_state(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
-) -> AppResult<AppSnapshot> {
+pub async fn get_state(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<AppSnapshot> {
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let shell = app.state::<Shell>();
@@ -100,7 +96,16 @@ pub fn window_at(x: i32, y: i32) -> Option<WindowHit> {
 #[tauri::command]
 pub async fn confirm_select(app: AppHandle, target: Target) -> AppResult<()> {
     blocking(language(&app), move || {
-        action(&app, "capture", |a| recording::prepare(a, target, false))
+        let shell = app.state::<Shell>();
+        let _guard = shell.actions.lock();
+        recording::prepare(&app, target, false).map_err(|e| {
+            let scope = matches!(
+                shell.session.lock().view.phase,
+                Phase::Selecting | Phase::Countdown
+            )
+            .then_some("select");
+            state::error_in(&app, scope, "capture", e)
+        })
     })
     .await
 }
@@ -175,13 +180,7 @@ fn update_window_titles(app: &AppHandle, language: &str) {
     }
 }
 
-fn rollback_settings(
-    app: &AppHandle,
-    old: &Settings,
-    new: &Settings,
-    hotkeys_patched: bool,
-    edge_applied: bool,
-) {
+fn rollback_settings(app: &AppHandle, old: &Settings, new: &Settings, hotkeys_patched: bool) {
     if old.autostart != new.autostart {
         let _ = settings_store::autostart(old.autostart);
     }
@@ -206,9 +205,6 @@ fn rollback_settings(
     }
     if old.always_on_top != new.always_on_top {
         let _ = windows::set_pill_always_on_top(app, old.always_on_top);
-    }
-    if edge_applied {
-        let _ = windows::edge_mode(app, old.hide_mode == HideMode::Edge);
     }
     if old.hide_mode != new.hide_mode {
         let _ = windows::pill_visibility(app);
@@ -242,7 +238,7 @@ fn update(app: &AppHandle, patch: Value, allow_save_dir_path: bool) -> AppResult
     if old.autostart != new.autostart {
         settings_store::autostart(new.autostart)?;
     }
-    if let Err(e) = settings_store::save_latest(|| {
+    if let Err(e) = settings_store::save_latest_explicit(|| {
         let mut to_save = new.clone();
         to_save.pill_pos = shell.session.lock().view.settings.pill_pos;
         to_save
@@ -270,23 +266,19 @@ fn update(app: &AppHandle, patch: Value, allow_save_dir_path: bool) -> AppResult
     }
     if hotkeys_patched {
         if let Err(e) = hotkeys::register(app, &new.hotkeys) {
-            rollback_settings(app, &old, &new, true, false);
+            rollback_settings(app, &old, &new, true);
             return Err(e);
         }
     }
     if old.always_on_top != new.always_on_top {
         if let Err(e) = windows::set_pill_always_on_top(app, new.always_on_top) {
-            rollback_settings(app, &old, &new, hotkeys_patched, false);
+            rollback_settings(app, &old, &new, hotkeys_patched);
             return Err(e);
         }
     }
     if old.hide_mode != new.hide_mode {
-        if let Err(e) = windows::edge_mode(app, new.hide_mode == HideMode::Edge) {
-            rollback_settings(app, &old, &new, hotkeys_patched, false);
-            return Err(e);
-        }
         if let Err(e) = windows::pill_visibility(app) {
-            rollback_settings(app, &old, &new, hotkeys_patched, true);
+            rollback_settings(app, &old, &new, hotkeys_patched);
             return Err(e);
         }
     }
@@ -324,11 +316,7 @@ pub async fn pause_hotkeys(app: AppHandle, paused: bool) -> AppResult<()> {
     .await
 }
 #[tauri::command]
-pub async fn mic_meter(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
-    on: bool,
-) -> AppResult<()> {
+pub async fn mic_meter(app: AppHandle, window: tauri::WebviewWindow, on: bool) -> AppResult<()> {
     let label = window.label().to_owned();
     blocking(language(&app), move || {
         action(&app, "mic-missing", |a| recording::meter(a, &label, on))
@@ -381,11 +369,17 @@ struct BusyGuard {
 impl BusyGuard {
     fn acquire(
         app: &AppHandle,
+        scope: Option<&str>,
         select: fn(&Shell) -> &std::sync::atomic::AtomicBool,
     ) -> AppResult<Self> {
         let shell = app.state::<Shell>();
         if select(shell.inner()).swap(true, Ordering::AcqRel) {
-            return Err(state::error(app, "other", "진행 중인 작업이 있음"));
+            return Err(state::error_in(
+                app,
+                scope,
+                "other",
+                "진행 중인 작업이 있음",
+            ));
         }
         Ok(Self {
             app: app.clone(),
@@ -401,8 +395,16 @@ impl Drop for BusyGuard {
 }
 
 #[tauri::command]
-pub async fn pick_save_dir(app: AppHandle) -> AppResult<Option<String>> {
-    let guard = BusyGuard::acquire(&app, |s| &s.picking_save_dir)?;
+pub async fn pick_save_dir(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> AppResult<Option<String>> {
+    let scope = match window.label() {
+        "settings" => Some("settings"),
+        "pill" => Some("pill"),
+        _ => None,
+    };
+    let guard = BusyGuard::acquire(&app, scope, |s| &s.picking_save_dir)?;
     blocking(language(&app), move || {
         let _guard = guard;
         let lang = language(&app);
@@ -414,10 +416,10 @@ pub async fn pick_save_dir(app: AppHandle) -> AppResult<Option<String>> {
         else {
             return Ok(None);
         };
-        let path = path.into_path().map_err(|_| {
-            state::error_in(&app, Some("settings"), "save-dir", "저장 폴더 경로 오류")
-        })?;
-        let valid = action_in(&app, Some("settings"), "save-dir", |a| {
+        let path = path
+            .into_path()
+            .map_err(|_| state::error_in(&app, scope, "save-dir", "저장 폴더 경로 오류"))?;
+        let valid = action_in(&app, scope, "save-dir", |a| {
             let valid = files::validate_save_dir(&path)?;
             update(a, serde_json::json!({"saveDir": &valid}), true)?;
             Ok(valid)
@@ -471,14 +473,11 @@ pub async fn reveal_clip(app: AppHandle) -> AppResult<()> {
 }
 #[tauri::command]
 pub async fn drag_clip(app: AppHandle) -> AppResult<bool> {
-    let guard = BusyGuard::acquire(&app, |s| &s.dragging_clip)?;
+    let guard = BusyGuard::acquire(&app, None, |s| &s.dragging_clip)?;
     let clip = output::last(&app).map_err(|e| state::error(&app, "other", e))?;
-    let w = windows::pill(&app).map_err(|e| state::error(&app, "other", e))?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     app.run_on_main_thread(move || {
-        let result = w.hwnd().map_err(|e| e.to_string()).and_then(|hwnd| {
-            files::start_drag(hwnd.0 as isize, &clip.path, Some(&clip.poster_path))
-        });
+        let result = files::start_drag(&clip.path, Some(&clip.poster_path));
         let _ = tx.send(result);
     })
     .map_err(|e| state::error(&app, "other", e.to_string()))?;
@@ -555,6 +554,9 @@ fn exit(app: &AppHandle) -> AppResult<()> {
     let mut s = shell.session.lock();
     s.quit_after_save = true;
     if s.view.phase == Phase::Saving {
+        if let Some(tok) = s.active_export_cancel.as_ref() {
+            tok.store(true, Ordering::Release);
+        }
         return Ok(());
     }
     if s.recording.is_some() {
@@ -571,7 +573,85 @@ fn exit(app: &AppHandle) -> AppResult<()> {
 }
 command!(quit, exit, "other");
 
+const DISPATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+const ACTION_TRY_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(80);
+static LAST_TOGGLE_DISPATCH: parking_lot::Mutex<Option<(String, std::time::Instant)>> =
+    parking_lot::Mutex::new(None);
+
+fn is_toggle_action(id: &str) -> bool {
+    matches!(id, "record" | "previous" | "fullscreen" | "pause")
+}
+
+fn is_toggle_debounced(
+    last: &Option<(String, std::time::Instant)>,
+    id: &str,
+    now: std::time::Instant,
+) -> bool {
+    if !is_toggle_action(id) {
+        return false;
+    }
+    last.as_ref().is_some_and(|(prev_id, prev_at)| {
+        prev_id == id && now.saturating_duration_since(*prev_at) < DISPATCH_DEBOUNCE
+    })
+}
+
+fn record_toggle_dispatch(
+    last: &mut Option<(String, std::time::Instant)>,
+    id: &str,
+    now: std::time::Instant,
+) {
+    if is_toggle_action(id) {
+        *last = Some((id.to_owned(), now));
+    }
+}
+
+fn try_run_toggle_action<T>(
+    actions: &parking_lot::Mutex<()>,
+    last_dispatch: &parking_lot::Mutex<Option<(String, std::time::Instant)>>,
+    id: &str,
+    timeout: std::time::Duration,
+    f: impl FnOnce() -> T,
+) -> Option<T> {
+    let Some(_guard) = actions.try_lock_for(timeout) else {
+        log::debug!("dispatch '{id}' skipped: actions lock busy");
+        return None;
+    };
+    {
+        let mut last = last_dispatch.lock();
+        let now = std::time::Instant::now();
+        if is_toggle_debounced(&last, id, now) {
+            log::debug!("dispatch '{id}' debounced");
+            return None;
+        }
+        record_toggle_dispatch(&mut last, id, now);
+    }
+    Some(f())
+}
+
+fn action_try<T>(
+    app: &AppHandle,
+    id: &str,
+    code: &str,
+    f: impl FnOnce(&AppHandle) -> AppResult<T>,
+) -> AppResult<Option<T>> {
+    let shell = app.state::<Shell>();
+    match try_run_toggle_action(
+        &shell.actions,
+        &LAST_TOGGLE_DISPATCH,
+        id,
+        ACTION_TRY_LOCK_TIMEOUT,
+        || f(app),
+    ) {
+        Some(res) => res.map(Some).map_err(|e| state::error(app, code, e)),
+        None => Ok(None),
+    }
+}
+
 pub fn dispatch(app: &AppHandle, id: &str) {
+    if is_toggle_debounced(&LAST_TOGGLE_DISPATCH.lock(), id, std::time::Instant::now()) {
+        log::debug!("dispatch '{id}' debounced");
+        return;
+    }
     let app = app.clone();
     let id = id.to_owned();
     std::thread::spawn(move || {
@@ -585,7 +665,7 @@ pub fn dispatch(app: &AppHandle, id: &str) {
             "folder" => "save-dir",
             _ => "other",
         };
-        let _ = action(&app, code, |a| {
+        let run = |a: &AppHandle| {
             let v = state::snapshot(a);
             if matches!(v.phase, Phase::Recording | Phase::Paused)
                 && matches!(id.as_str(), "record" | "previous" | "fullscreen")
@@ -619,6 +699,81 @@ pub fn dispatch(app: &AppHandle, id: &str) {
                 "quit" => exit(a),
                 _ => Ok(()),
             }
-        });
+        };
+        if is_toggle_action(&id) {
+            let _ = action_try(&app, &id, code, run);
+        } else {
+            let _ = action(&app, code, run);
+        }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_debounce_drops_rapid_same_key_and_allows_different_or_elapsed() {
+        let mut last = None;
+        let t0 = std::time::Instant::now();
+        assert!(!is_toggle_debounced(&last, "record", t0));
+        record_toggle_dispatch(&mut last, "record", t0);
+
+        let t1 = t0 + std::time::Duration::from_millis(100);
+        assert!(is_toggle_debounced(&last, "record", t1));
+        assert!(!is_toggle_debounced(&last, "pause", t1));
+        record_toggle_dispatch(&mut last, "pause", t1);
+
+        let t2 = t0 + std::time::Duration::from_millis(450);
+        assert!(!is_toggle_debounced(&last, "pause", t2));
+        record_toggle_dispatch(&mut last, "pause", t2);
+
+        let t3 = t0 + std::time::Duration::from_millis(460);
+        assert!(!is_toggle_debounced(&last, "quit", t3));
+        record_toggle_dispatch(&mut last, "quit", t3);
+        let t4 = t0 + std::time::Duration::from_millis(470);
+        assert!(!is_toggle_debounced(&last, "quit", t4));
+        // Non-toggle action must not overwrite the last toggle action's debounce timestamp.
+        assert!(is_toggle_debounced(&last, "pause", t4));
+    }
+
+    #[test]
+    fn toggle_debounce_waits_for_short_lock_and_does_not_record_on_timeout() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let actions = Arc::new(parking_lot::Mutex::new(()));
+        let last = parking_lot::Mutex::new(None);
+
+        // 1. Timeout while lock is held must NOT record debounce timestamp, so retry succeeds immediately.
+        let held = actions.lock();
+        let skipped =
+            try_run_toggle_action(&actions, &last, "record", Duration::from_millis(15), || 1);
+        assert_eq!(skipped, None);
+        assert!(last.lock().is_none());
+        drop(held);
+
+        let retried =
+            try_run_toggle_action(&actions, &last, "record", Duration::from_millis(80), || 2);
+        assert_eq!(retried, Some(2));
+        assert!(last.lock().is_some());
+
+        // 2. Rapid duplicate after a real acquisition is debounced.
+        let dup = try_run_toggle_action(&actions, &last, "record", Duration::from_millis(80), || 3);
+        assert_eq!(dup, None);
+
+        // 3. Short lock contention within timeout waits for release and succeeds.
+        *last.lock() = None;
+        let actions_bg = Arc::clone(&actions);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let holder = std::thread::spawn(move || {
+            let _guard = actions_bg.lock();
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        });
+        rx.recv().unwrap();
+        let waited = try_run_toggle_action(&actions, &last, "pause", ACTION_TRY_LOCK_TIMEOUT, || 4);
+        holder.join().unwrap();
+        assert_eq!(waited, Some(4));
+    }
 }

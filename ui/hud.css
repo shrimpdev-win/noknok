@@ -1,24 +1,45 @@
 html,body {overflow:hidden}
-#hud {width:max-content;padding:6px}
-#hud .surface {box-shadow:0 1px 4px rgb(0 0 0 / 16%)}
-:root[data-dark] #hud .surface {box-shadow:0 1px 4px rgb(0 0 0 / 40%)}
-#bar {border-radius:12px;padding:2px 6px 2px 4px;gap:4px;min-height:40px}
-.grip {align-self:stretch;width:12px;cursor:move;display:inline-flex;align-items:center;justify-content:center;flex:none}
-.grip::before {content:"";width:4px;height:12px;border-inline:1.5px solid var(--muted);opacity:.45}
-#bar button {padding:0 8px;min-height:30px;border-radius:7px;gap:5px;background:color-mix(in srgb,var(--soft) 65%,transparent);transition:background-color 120ms ease}
-#bar button:hover {background:var(--soft)}
-#bar .stop-btn,#stop {color:var(--rec-text);font-weight:600;background:color-mix(in srgb,var(--rec) 12%,transparent)}
-#bar .stop-btn:hover,#stop:hover {background:color-mix(in srgb,var(--rec) 20%,transparent)}
-#stop .icon {width:13px;height:13px;fill:currentColor}
-#bar #cancel {color:var(--muted);background:transparent}
-#bar #cancel:hover {color:var(--ink);background:var(--soft)}
-#bar .meter+.sep {margin-left:4px}
-#bar,#bar button,#clock,#inline-paused,#paused,#hint {white-space:nowrap}
-#clock {min-width:38px}.sep {color:var(--muted)}
-#hud[data-paused] .dot {background:var(--muted)}
-#hud[data-paused] .meter {opacity:.4}
-.tag {font-size:11px;background:var(--surface);color:var(--muted);border-radius:5px;padding:2px 6px;margin-top:2px}
-.tag.warn {border:1px solid var(--line);box-shadow:0 1px 4px rgb(0 0 0 / 14%);color:var(--rec-text);width:fit-content;max-width:360px}
-:root[data-dark] .tag.warn {box-shadow:0 1px 4px rgb(0 0 0 / 38%)}
-#paused {color:var(--ink)}
+/* Shadow must fit the window padding (12 side/top, 16 bottom): blur 10 - spread 2 = 8px sides, 4px top, 4+8 = 12px bottom. */
+:root {--shadow-tight:0 0 0 1px rgb(26 25 23 / 6%),0 1px 2px rgb(26 25 23 / 12%),0 4px 10px -2px rgb(26 25 23 / 16%)}
+:root[data-dark] {--shadow-tight:0 0 0 1px rgb(255 255 255 / 7%),0 1px 2px rgb(0 0 0 / 45%),0 4px 10px -2px rgb(0 0 0 / 42%)}
+#hud {width:max-content;padding:12px 12px 16px}
+#hud .surface,#hud .tag {box-shadow:var(--shadow-tight)}
 
+/* Capsule bar, concentric with the pill. */
+/* Warnings live only in the #warn chip, so the bar never mixes red with the paused amber. */
+#bar {border-radius:var(--r-pill);padding:5px 8px 5px 6px;gap:6px;min-height:40px;background:var(--surface-glass);backdrop-filter:blur(14px) saturate(1.2)}
+.grip {align-self:stretch;width:12px;cursor:move;display:inline-flex;align-items:center;justify-content:center;flex:none;--grip-dot:var(--line-strong)}
+.grip:hover {--grip-dot:var(--ink)}
+/* 2x3 dot grip */
+.grip::before {content:"";width:8px;height:12px;background:radial-gradient(circle,var(--grip-dot) 1.3px,transparent 1.7px) 0 0/4px 4px}
+.divider {flex:none;width:1px;height:20px;background:var(--line)}
+
+/* Borderless tonal pills. */
+#bar button {padding:0 10px;min-height:30px;font-size:13px;border-radius:var(--r-pill);gap:5px;background:var(--soft);border:0;color:var(--ink);transition:background-color 120ms ease}
+#bar button:hover {background:var(--control-hover)}
+#bar .stop-btn,#stop {color:var(--rec-text);font-weight:600;background:var(--rec-soft)}
+#bar .stop-btn:hover,#stop:hover {background:color-mix(in srgb,var(--rec) 22%,transparent)}
+#stop .icon {width:14px;height:14px;fill:currentColor}
+#stop kbd {font:inherit;font-size:12px;font-weight:500;line-height:1.2;padding:1px 5px;border-radius:var(--r-xs);border:0;color:var(--rec-text);background:color-mix(in srgb,var(--surface) 75%,transparent)}
+#bar #cancel {margin-left:4px;color:var(--muted);background:transparent}
+#bar #cancel:hover {color:var(--ink);background:var(--soft)}
+#bar #cancel.confirming {color:var(--rec-text);font-weight:600;background:var(--rec-soft);box-shadow:inset 0 0 0 1px var(--rec)}
+#bar,#bar button,#clock,#inline-paused,#paused,#hint {white-space:nowrap}
+
+/* Live signal */
+.dot {background:var(--rec-dot)}
+#hud:not([data-paused]) .dot {animation:rec-pulse 1.6s ease-in-out infinite}
+#hud[data-paused] .dot {background:var(--pause);animation:none}
+#clock {font-size:15px;font-weight:600;min-width:5.4ch;letter-spacing:.01em;font-variant-numeric:tabular-nums}
+#hud[data-paused] #clock {color:var(--pause-text)}
+#inline-paused {color:var(--pause-text);font-weight:600}
+#hud[data-paused] .meter {opacity:.4}
+
+/* Secondary tags */
+.tag {display:inline-block;font-size:12px;line-height:1.35;background:var(--surface-glass);backdrop-filter:blur(10px);color:var(--muted);border:1px solid var(--line-strong);border-radius:var(--r-sm);padding:3px 8px;margin-top:4px}
+.tag.warn {color:var(--rec-text);border-color:var(--rec);width:fit-content;max-width:360px;font-weight:600}
+#paused {color:var(--pause-text);border-color:var(--pause)}
+
+@media (prefers-reduced-motion:reduce) {
+  #hud .dot {animation:none}
+}

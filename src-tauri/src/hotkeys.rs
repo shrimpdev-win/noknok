@@ -123,8 +123,8 @@ struct HotkeyState {
     /// Esc is global only while the selection overlay (or its countdown) is up: the overlay is
     /// opened from the no-activate pill, so keyboard focus usually stays in the user's app.
     escape_active: bool,
-    /// Pause/resume (default Ctrl+Shift+P) is global only while recording or paused so idle apps
-    /// such as VS Code keep their own Command Palette shortcut.
+    /// Pause/resume (default Alt+Shift+P) is global only while recording or paused so idle apps
+    /// keep their own shortcuts unaffected when not recording.
     pause_active: bool,
     pause_key: Option<String>,
     pause_conflict_notified: bool,
@@ -186,8 +186,8 @@ fn register_locked(
     let mut session = shell.session.lock();
     session.view.hotkey_conflicts = conflicts.clone();
     let ready = session.pill_ready;
-    let need_escape =
-        !session.hotkeys_paused && matches!(session.view.phase, Phase::Selecting | Phase::Countdown);
+    let need_escape = !session.hotkeys_paused
+        && matches!(session.view.phase, Phase::Selecting | Phase::Countdown);
     let need_pause =
         !session.hotkeys_paused && matches!(session.view.phase, Phase::Recording | Phase::Paused);
     drop(session);
@@ -432,7 +432,14 @@ mod tests {
                 "expected reserved shortcut to be rejected: {key}"
             );
         }
-        for key in ["Ctrl+Shift+R", "Ctrl+Shift+P", "F9", "PrintScreen"] {
+        for key in [
+            "Alt+Shift+R",
+            "Alt+Shift+P",
+            "Ctrl+Shift+R",
+            "Ctrl+Shift+P",
+            "F9",
+            "PrintScreen",
+        ] {
             assert!(
                 parse_valid(key).is_ok_and(|s| s.is_some()),
                 "expected normal shortcut to be allowed: {key}"

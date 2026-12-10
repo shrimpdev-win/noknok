@@ -5,14 +5,15 @@
 <main class="window"><header class="titlebar"><h1 data-i18n="trim">다듬기</h1><button id="close" data-icon="close" data-i18n-aria="trim.close" aria-label="다듬기 닫기"></button></header>
 <div class="content trim-content"><p id="empty" class="muted" data-i18n="trim.empty">다듬을 녹화 없음</p>
 <div id="editor" hidden><video id="video" playsinline preload="auto" data-i18n-aria="trim.preview" aria-label="원본 녹화 미리보기"></video>
-<p id="filename" class="muted ellipsis"></p>
+<p id="filename" class="muted mid-ellipsis"></p>
 <div id="timeline">
   <canvas id="frames" aria-hidden="true"></canvas>
-  <div id="selection"></div><i id="playhead" aria-hidden="true"></i>
+  <div id="selection"><i class="sel-bar sel-top" aria-hidden="true"></i><i class="sel-bar sel-bottom" aria-hidden="true"></i></div><i id="playhead" aria-hidden="true"></i>
   <button id="start" role="slider" data-i18n-aria="trim.start" aria-label="처음 지점"></button>
   <button id="end" role="slider" data-i18n-aria="trim.end" aria-label="끝 지점"></button>
 </div>
-<div class="transport"><button id="play" data-i18n="play">재생</button><button id="mute" type="button" data-i18n-title="trim.mute" title="음소거" data-i18n-aria="trim.mute" aria-label="음소거" aria-pressed="false"><span data-icon="speaker"></span></button><span id="playhead-time" class="muted">0:00.00</span><p id="times"></p></div></div><div class="status-row"><p id="status" class="notice" role="status" hidden></p><button id="retry-video" type="button" hidden data-i18n="trim.retry">다시 불러오기</button></div>
+<div class="transport"><button id="play" type="button"><span data-icon="play"></span><span id="play-label" data-i18n="play">재생</span></button><button id="mute" type="button" data-i18n-title="trim.mute" title="음소거" data-i18n-aria="trim.mute" aria-label="음소거" aria-pressed="false"><span data-icon="speaker"></span></button><span id="playhead-time">0:00.00</span><span class="trim-times"><span id="times"></span><strong id="duration"></strong></span></div>
+<p id="shortcuts" data-i18n="trim.shortcuts">Space 재생 · I/O 구간 · Shift+드래그 이동 · Ctrl+S 저장</p></div><div class="status-row"><p id="status" class="notice" role="status" hidden></p><button id="retry-video" type="button" hidden data-i18n="trim.retry">다시 불러오기</button></div>
 </div><footer class="actions"><button id="cancel" data-i18n="cancel">취소</button><button id="save-as-new" disabled data-i18n="trim.saveAsNew">새 파일로 저장</button><button id="save" class="primary" disabled data-i18n="save">저장</button></footer></main>
 <script type="module" src="./trim.js"></script>
 </body></html>

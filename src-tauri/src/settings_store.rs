@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 use windows::{
@@ -17,6 +17,50 @@ pub const MAX_TARGET_BYTES: u64 = 4_000_000_000;
 
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+static SETTINGS_READ_DEGRADED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_read_degraded() -> bool {
+    SETTINGS_READ_DEGRADED.load(Ordering::Acquire)
+}
+
+fn is_unc_path(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(p))
+            if matches!(
+                p.kind(),
+                std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
+            )
+    )
+}
+
+fn is_syntactically_valid_unc(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    if !path.is_absolute() || path.as_os_str().encode_wide().any(|c| c == 0) {
+        return false;
+    }
+    let mut has_unc = false;
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => match p.kind() {
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                    if server.is_empty()
+                        || share.is_empty()
+                        || server.to_string_lossy().contains('@')
+                    {
+                        return false;
+                    }
+                    has_unc = true;
+                }
+                _ => return false,
+            },
+            Component::ParentDir => return false,
+            Component::RootDir | Component::CurDir | Component::Normal(_) => {}
+        }
+    }
+    has_unc
+}
 
 fn path() -> AppResult<PathBuf> {
     let mut dir = nk_output::files::config_dir();
@@ -46,15 +90,25 @@ fn sanitize(mut s: Settings) -> Settings {
     if !["light", "dark", "system"].contains(&s.theme.as_str()) {
         s.theme = defaults.theme;
     }
-    s.save_dir = s
-        .save_dir
-        .and_then(|dir| match nk_output::files::validate_save_dir(&dir) {
-            Ok(valid) => Some(valid),
-            Err(e) => {
-                log::warn!("invalid save_dir in settings.json, resetting to default: {e}");
+    s.save_dir = s.save_dir.and_then(|dir| {
+        if is_unc_path(&dir) {
+            // Avoid synchronous SMB probes on the startup main thread; full validation runs on save/open.
+            if is_syntactically_valid_unc(&dir) {
+                Some(dir)
+            } else {
+                log::warn!("invalid UNC save_dir in settings.json, resetting to default");
                 None
             }
-        });
+        } else {
+            match nk_output::files::validate_save_dir(&dir) {
+                Ok(valid) => Some(valid),
+                Err(e) => {
+                    log::warn!("invalid save_dir in settings.json, resetting to default: {e}");
+                    None
+                }
+            }
+        }
+    });
     let mut used_hotkeys = HashSet::new();
     for (slot, default_key) in [
         (&mut s.hotkeys.select, &defaults.hotkeys.select),
@@ -83,14 +137,41 @@ fn sanitize(mut s: Settings) -> Settings {
     s
 }
 
+fn read_with_retry(path: &Path) -> io::Result<Vec<u8>> {
+    const BACKOFF_MS: [u64; 5] = [15, 30, 60, 120, 240];
+    for (attempt, delay_ms) in BACKOFF_MS.into_iter().enumerate() {
+        match fs::read(path) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if is_retryable_rename_error(&e) => {
+                log::warn!(
+                    "settings.json read sharing violation (attempt {}/{}): {e}",
+                    attempt + 1,
+                    BACKOFF_MS.len()
+                );
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    fs::read(path)
+}
+
 pub fn load() -> Settings {
     let Ok(p) = path() else {
+        SETTINGS_READ_DEGRADED.store(false, Ordering::Release);
         return Settings::default();
     };
-    let bytes = match fs::read(&p) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Settings::default(),
+    let bytes = match read_with_retry(&p) {
+        Ok(b) => {
+            SETTINGS_READ_DEGRADED.store(false, Ordering::Release);
+            b
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            SETTINGS_READ_DEGRADED.store(false, Ordering::Release);
+            return Settings::default();
+        }
         Err(e) => {
+            SETTINGS_READ_DEGRADED.store(true, Ordering::Release);
             log::warn!("settings.json read failed ({}): {e}", p.display());
             return Settings::default();
         }
@@ -180,8 +261,8 @@ fn save_locked(s: &Settings) -> AppResult<()> {
         title.clear();
     }
     fs::create_dir_all(parent).map_err(|e| format!("설정을 저장할 수 없음 ({e})"))?;
-    let data = serde_json::to_vec_pretty(&to_save)
-        .map_err(|e| format!("설정을 저장할 수 없음 ({e})"))?;
+    let data =
+        serde_json::to_vec_pretty(&to_save).map_err(|e| format!("설정을 저장할 수 없음 ({e})"))?;
     let (temp, file) =
         create_unique_temp(parent).map_err(|e| format!("설정을 저장할 수 없음 ({e})"))?;
     if let Err(e) = write_and_replace(&temp, file, &data, &dest) {
@@ -193,13 +274,29 @@ fn save_locked(s: &Settings) -> AppResult<()> {
 
 pub fn save(s: &Settings) -> AppResult<()> {
     let _guard = SAVE_LOCK.lock();
+    if SETTINGS_READ_DEGRADED.load(Ordering::Acquire) {
+        log::warn!("settings.json read degraded; skipping automatic save");
+        return Ok(());
+    }
     save_locked(s)
 }
 
 pub fn save_latest(read_latest: impl FnOnce() -> Settings) -> AppResult<()> {
     let _guard = SAVE_LOCK.lock();
+    if SETTINGS_READ_DEGRADED.load(Ordering::Acquire) {
+        log::warn!("settings.json read degraded; skipping automatic save");
+        return Ok(());
+    }
     let latest = read_latest();
     save_locked(&latest)
+}
+
+pub fn save_latest_explicit(read_latest: impl FnOnce() -> Settings) -> AppResult<()> {
+    let _guard = SAVE_LOCK.lock();
+    let latest = read_latest();
+    save_locked(&latest)?;
+    SETTINGS_READ_DEGRADED.store(false, Ordering::Release);
+    Ok(())
 }
 
 pub fn autostart(enabled: bool) -> AppResult<()> {
@@ -313,7 +410,7 @@ fn read_autostart_state() -> AutostartState {
 }
 
 pub fn sync_autostart(enabled: bool) {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || is_read_degraded() {
         return;
     }
     let existing = read_autostart_state();
@@ -354,5 +451,71 @@ mod tests {
             decode_reg_sz(&[0, 0, 0, 0]),
             AutostartState::Value(String::new())
         );
+    }
+
+    #[test]
+    fn sanitize_keeps_valid_unc_without_probing_and_rejects_invalid_unc() {
+        let valid_unc = PathBuf::from(r"\\192.0.2.1\share\Noknok");
+        let s = sanitize(Settings {
+            save_dir: Some(valid_unc.clone()),
+            ..Settings::default()
+        });
+        assert_eq!(s.save_dir, Some(valid_unc));
+
+        for bad in [r"\\server@80\share\Noknok", r"\\server\share\..\escape"] {
+            let s = sanitize(Settings {
+                save_dir: Some(PathBuf::from(bad)),
+                ..Settings::default()
+            });
+            assert_eq!(s.save_dir, None, "expected malformed UNC rejected: {bad}");
+        }
+    }
+
+    #[test]
+    fn read_with_retry_recovers_from_transient_sharing_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("noknok-settings-retry-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("settings.json");
+        fs::write(&file_path, b"{\"format\":\"gif\"}").unwrap();
+
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&file_path)
+            .unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(lock);
+        });
+
+        let bytes = read_with_retry(&file_path).unwrap();
+        releaser.join().unwrap();
+        assert_eq!(bytes, b"{\"format\":\"gif\"}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_edge_hide_mode_deserializes_safely_to_none_and_invalid_errors() {
+        let parsed: Settings =
+            serde_json::from_str(r#"{"hideMode":"edge","gifFps":24,"alwaysOnTop":false}"#)
+                .expect("legacy edge hideMode should deserialize");
+        assert_eq!(parsed.hide_mode, nk_types::HideMode::None);
+        assert_eq!(parsed.gif_fps, 24);
+        assert!(!parsed.always_on_top);
+
+        let none: nk_types::HideMode = serde_json::from_str("\"none\"").unwrap();
+        let tray: nk_types::HideMode = serde_json::from_str("\"tray\"").unwrap();
+        let edge: nk_types::HideMode = serde_json::from_str("\"edge\"").unwrap();
+        assert_eq!(none, nk_types::HideMode::None);
+        assert_eq!(tray, nk_types::HideMode::Tray);
+        assert_eq!(edge, nk_types::HideMode::None);
+        assert!(serde_json::from_str::<nk_types::HideMode>("\"invalid\"").is_err());
+        assert!(serde_json::from_str::<Settings>(r#"{"hideMode":"invalid"}"#).is_err());
     }
 }

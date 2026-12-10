@@ -41,7 +41,9 @@ use windows::{
     },
 };
 
-const JUMP_THRESHOLD: i64 = 5 * HNS;
+pub(crate) const JUMP_THRESHOLD: i64 = 5 * HNS;
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+const AUDIO_READY_TIMEOUT: Duration = Duration::from_secs(2);
 const AUDIO_LATENCY_MARGIN: i64 = 400_000;
 const AUDIO_MAX_LEAD: i64 = 200_000;
 const AUDIO_STOP_DRAIN_STEPS: u32 = 4;
@@ -120,11 +122,16 @@ impl Drop for MmcssGuard {
     }
 }
 
+impl Clock {
+    pub(crate) fn is_active_paused(&self) -> bool {
+        !self.stopped && self.paused()
+    }
+}
+
 #[derive(Default)]
 struct AudioWarnings {
     mic_reported: bool,
     system_reported: bool,
-    first: Option<String>,
     pending: Vec<(&'static str, String)>,
     cleared: Vec<&'static str>,
 }
@@ -132,12 +139,9 @@ impl AudioWarnings {
     fn sync(&mut self, mic_missing: bool, system_missing: bool) {
         if mic_missing && !self.mic_reported {
             self.mic_reported = true;
-            let msg = "마이크 없이 계속".to_string();
-            if self.first.is_none() {
-                self.first = Some(msg.clone());
-            }
             self.cleared.retain(|&c| c != "mic-missing");
-            self.pending.push(("mic-missing", msg));
+            self.pending
+                .push(("mic-missing", "마이크 없이 계속".to_string()));
         } else if !mic_missing && self.mic_reported {
             self.mic_reported = false;
             self.pending.retain(|(c, _)| *c != "mic-missing");
@@ -147,12 +151,9 @@ impl AudioWarnings {
         }
         if system_missing && !self.system_reported {
             self.system_reported = true;
-            let msg = "시스템 소리 없이 계속".to_string();
-            if self.first.is_none() {
-                self.first = Some(msg.clone());
-            }
             self.cleared.retain(|&c| c != "system-audio-missing");
-            self.pending.push(("system-audio-missing", msg));
+            self.pending
+                .push(("system-audio-missing", "시스템 소리 없이 계속".to_string()));
         } else if !system_missing && self.system_reported {
             self.system_reported = false;
             self.pending.retain(|(c, _)| *c != "system-audio-missing");
@@ -168,6 +169,7 @@ struct Shared {
     clock: Mutex<Clock>,
     level: AtomicU32,
     cancelled: AtomicBool,
+    start_timed_out: AtomicBool,
     warnings: Mutex<AudioWarnings>,
 }
 impl Shared {
@@ -190,6 +192,47 @@ pub struct Recording {
     path: PathBuf,
 }
 
+fn wait_recording_start(
+    started: mpsc::Receiver<AppResult<()>>,
+    timeout: Duration,
+    state: Arc<Shared>,
+    tx: mpsc::Sender<Signal>,
+    worker: JoinHandle<AppResult<RawClip>>,
+    path: PathBuf,
+) -> AppResult<Recording> {
+    match started.recv_timeout(timeout) {
+        Ok(Ok(())) => Ok(Recording {
+            state,
+            tx,
+            worker: Some(worker),
+            path,
+        }),
+        Ok(Err(e)) => {
+            let _ = worker.join();
+            Err(e)
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = worker.join();
+            Err("녹화 시작 실패".into())
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            state.start_timed_out.store(true, Ordering::Release);
+            {
+                let mut clock = state.clock.lock();
+                clock.pause(now());
+                clock.stopped = true;
+            }
+            state.cancelled.store(true, Ordering::Release);
+            let _ = tx.send(Signal::Cancel);
+            log::warn!(
+                "녹화 시작 타임아웃({}초) — 워커 스레드 분리 후 중단",
+                timeout.as_secs()
+            );
+            Err("녹화 시작 실패".into())
+        }
+    }
+}
+
 pub fn start(req: RecordRequest) -> AppResult<Recording> {
     if !(1..=60).contains(&req.fps) {
         return Err("녹화 FPS 범위는 1~60".into());
@@ -210,27 +253,16 @@ pub fn start(req: RecordRequest) -> AppResult<Recording> {
                 clock.stopped = true;
             }
             shared.level.store(0, Ordering::Relaxed);
+            if shared.start_timed_out.load(Ordering::Acquire) {
+                remove(&req.out_path);
+            }
             if let Err(e) = &result {
                 let _ = ready.try_send(Err(e.clone()));
             }
             result
         })
         .map_err(|e| format!("녹화 스레드 시작 실패 · {e}"))?;
-    match started.recv() {
-        Ok(Ok(())) => Ok(Recording {
-            state,
-            tx,
-            worker: Some(worker),
-            path,
-        }),
-        status => {
-            let _ = worker.join();
-            Err(status
-                .ok()
-                .and_then(|r| r.err())
-                .unwrap_or_else(|| "녹화 시작 실패".into()))
-        }
-    }
+    wait_recording_start(started, START_TIMEOUT, state, tx, worker, path)
 }
 
 impl Recording {
@@ -246,17 +278,13 @@ impl Recording {
         self.state.clock.lock().stopped || self.worker.as_ref().is_none_or(JoinHandle::is_finished)
     }
     pub fn is_paused(&self) -> bool {
-        let clock = self.state.clock.lock();
-        !clock.stopped && clock.paused()
+        self.state.clock.lock().is_active_paused()
     }
     pub fn elapsed_ms(&self) -> u64 {
         (self.state.clock.lock().elapsed(now()) / 10_000) as u64
     }
     pub fn mic_level(&self) -> f32 {
         f32::from_bits(self.state.level.load(Ordering::Relaxed))
-    }
-    pub fn audio_warning(&self) -> Option<String> {
-        self.state.warnings.lock().first.clone()
     }
     pub fn take_audio_warnings(&self) -> Vec<(&'static str, String)> {
         std::mem::take(&mut self.state.warnings.lock().pending)
@@ -339,6 +367,7 @@ struct PipeSync {
     video_time: AtomicI64,
     video_frames: AtomicI64,
     video_done: AtomicBool,
+    audio_aborted: AtomicBool,
     audio_pcm: AtomicI64,
     pending_video: AtomicUsize,
     encoder_queued: AtomicU64,
@@ -616,13 +645,23 @@ fn audio_thread_main(
     wake_rx: mpsc::Receiver<()>,
 ) {
     let Ok(_apt) = Apartment::enter() else {
-        let _ = ready_tx.send(());
         return;
     };
     let _mmcss = MmcssGuard::enter();
     let mut mixer = Mixer::open(mic, system_audio);
-    update_audio(&state, mic, system_audio, &mixer);
-    let _ = ready_tx.send(());
+    {
+        let mut warnings = state.warnings.lock();
+        if pipe.audio_aborted.load(Ordering::Acquire) {
+            return;
+        }
+        state
+            .level
+            .store(mixer.mic_level().to_bits(), Ordering::Relaxed);
+        warnings.sync(mic && !mixer.has_mic(), system_audio && !mixer.has_system());
+    }
+    if ready_tx.send(()).is_err() {
+        return;
+    }
 
     if !matches!(go_rx.recv(), Ok(true)) {
         return;
@@ -637,7 +676,7 @@ fn audio_thread_main(
         let mut clock = state.clock.lock().clone();
         let t = now();
         let allow_reconnect = !stopping && !clock.stopped;
-        mixer.poll(allow_reconnect);
+        mixer.poll(allow_reconnect, || should_abort_encode(&state, &pipe));
 
         if stopping && !should_abort_encode(&state, &pipe) && mixer.active() {
             let final_frames = pipe.video_frames.load(Ordering::Acquire);
@@ -648,7 +687,7 @@ fn audio_thread_main(
                         return;
                     }
                     thread::sleep(AUDIO_STOP_DRAIN_STEP);
-                    mixer.poll(false);
+                    mixer.poll(false, || should_abort_encode(&state, &pipe));
                 }
             }
         }
@@ -700,9 +739,14 @@ struct AudioWorker {
     go_tx: Option<mpsc::SyncSender<bool>>,
     wake_tx: mpsc::SyncSender<()>,
     handle: Option<JoinHandle<()>>,
+    ready: bool,
 }
 
 impl AudioWorker {
+    fn mark_ready(&mut self) {
+        self.ready = true;
+    }
+
     fn start_processing(&mut self) {
         if let Some(tx) = self.go_tx.take() {
             let _ = tx.send(true);
@@ -711,6 +755,16 @@ impl AudioWorker {
 
     fn wake(&self) {
         let _ = self.wake_tx.try_send(());
+    }
+
+    fn detach(&mut self) {
+        self.pipe.audio_aborted.store(true, Ordering::Release);
+        if let Some(tx) = self.go_tx.take() {
+            let _ = tx.try_send(false);
+        }
+        self.wake();
+        // Drop JoinHandle without joining so a hung WASAPI init never blocks stop/drop.
+        let _ = self.handle.take();
     }
 
     fn join(&mut self) {
@@ -725,15 +779,68 @@ impl AudioWorker {
     }
 }
 
+fn wait_audio_ready(
+    ready_rx: mpsc::Receiver<()>,
+    timeout: Duration,
+    state: &Shared,
+    pipe: &PipeSync,
+    audio_worker: &mut Option<AudioWorker>,
+    wanted: (bool, bool),
+) -> bool {
+    match ready_rx.recv_timeout(timeout) {
+        Ok(()) => {
+            if let Some(aw) = audio_worker.as_mut() {
+                aw.mark_ready();
+            }
+            true
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            log::warn!(
+                "WASAPI 초기화 타임아웃({}초) — 비디오 단독 녹화로 진행",
+                timeout.as_secs()
+            );
+            {
+                let mut warnings = state.warnings.lock();
+                pipe.audio_aborted.store(true, Ordering::Release);
+                warnings.sync(wanted.0, wanted.1);
+            }
+            if let Some(mut aw) = audio_worker.take() {
+                aw.detach();
+            }
+            false
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            log::warn!("WASAPI 초기화 스레드 조기 종료 — 비디오 단독 녹화로 진행");
+            {
+                let mut warnings = state.warnings.lock();
+                pipe.audio_aborted.store(true, Ordering::Release);
+                warnings.sync(wanted.0, wanted.1);
+            }
+            if let Some(mut aw) = audio_worker.take() {
+                aw.join();
+            }
+            false
+        }
+    }
+}
+
 impl Drop for AudioWorker {
     fn drop(&mut self) {
-        if self.handle.is_some() {
-            // Unwinding or early exit before normal join: mark video_done + encode_abort and wake
-            // before joining so nk-audio can never deadlock on video_done or a full encode_tx.
-            self.pipe.video_done.store(true, Ordering::Release);
-            self.pipe.encode_abort.store(true, Ordering::Release);
-            let _ = self.wake_tx.try_send(());
+        if self.handle.is_none() {
+            return;
         }
+        if !self.ready {
+            // Early exit or unwind before WASAPI initialization completed: detach without joining
+            // so a hung audio driver cannot block startup or bypass AUDIO_READY_TIMEOUT.
+            self.detach();
+            return;
+        }
+        // Unwinding or early exit after WASAPI ready but before normal join: mark video_done +
+        // encode_abort and wake before joining so nk-audio can never deadlock on video_done or a
+        // full encode_tx.
+        self.pipe.video_done.store(true, Ordering::Release);
+        self.pipe.encode_abort.store(true, Ordering::Release);
+        let _ = self.wake_tx.try_send(());
         self.join();
     }
 }
@@ -795,7 +902,7 @@ fn record(
     let _apt = Apartment::enter()?;
     let _media = Media::init()?;
     let begin = Instant::now();
-    let sound = req.mic || req.system_audio;
+    let mut sound = req.mic || req.system_audio;
     let pipe = Arc::new(PipeSync::default());
     let (encode_tx, encode_rx) = mpsc::sync_channel::<EncodeMsg>(ENCODE_CHANNEL_CAP);
 
@@ -834,6 +941,7 @@ fn record(
             go_tx: Some(go_tx),
             wake_tx,
             handle: Some(handle),
+            ready: false,
         });
         audio_ready_rx = Some(ready_rx);
     }
@@ -861,6 +969,17 @@ fn record(
     }
     std::fs::File::create_new(&req.out_path).map_err(|_| bad("새 녹화 파일을 만들 수 없음"))?;
 
+    if let Some(ready_rx) = audio_ready_rx {
+        sound = wait_audio_ready(
+            ready_rx,
+            AUDIO_READY_TIMEOUT,
+            state,
+            &pipe,
+            &mut audio_worker,
+            (req.mic, req.system_audio),
+        );
+    }
+
     let orig_dim = (cap.w, cap.h);
     let (width, height) = dimensions(cap.w, cap.h);
     let gpu = Gpu::new(&cap, req.fps)
@@ -886,8 +1005,12 @@ fn record(
         }
     };
 
-    if let Some(ready_rx) = audio_ready_rx {
-        let _ = ready_rx.recv();
+    if state.is_cancelled() || state.clock.lock().stopped {
+        writer.abort();
+        drop(convert);
+        drop(cap);
+        remove(&req.out_path);
+        return Err(bad("녹화 시작 실패"));
     }
 
     let send_writer = SendWriter(writer);
@@ -908,7 +1031,9 @@ fn record(
     if let Some(aw) = audio_worker.as_mut() {
         aw.start_processing();
     }
-    let _ = ready.send(Ok(()));
+    if ready.send(Ok(())).is_err() {
+        state.cancelled.store(true, Ordering::Release);
+    }
 
     let mut cap_slot = Some(cap);
     let mut conv_slot = Some(convert);
@@ -1763,8 +1888,7 @@ impl MicMeter {
         f32::from_bits(self.level.load(Ordering::Relaxed))
     }
     pub fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::Acquire)
-            && self.worker.as_ref().is_some_and(|w| !w.is_finished())
+        self.alive.load(Ordering::Acquire) && self.worker.as_ref().is_some_and(|w| !w.is_finished())
     }
 }
 impl Drop for MicMeter {
@@ -1860,7 +1984,10 @@ mod tests {
         let audio_time = pcm * HNS / RATE;
         // Audio must stay capped near video_time instead of racing ahead to 15s.
         assert!(audio_time <= video_time);
-        assert_eq!(audio_time, video_time + AUDIO_MAX_LEAD - AUDIO_LATENCY_MARGIN);
+        assert_eq!(
+            audio_time,
+            video_time + AUDIO_MAX_LEAD - AUDIO_LATENCY_MARGIN
+        );
 
         // Once JUMP_THRESHOLD triggers at 15.1s, skip_gap keeps A/V aligned without 5s drift.
         let t = 15 * HNS + HNS / 10;
@@ -1893,7 +2020,6 @@ mod tests {
     fn independent_audio_warnings_and_drain() {
         let mut w = AudioWarnings::default();
         w.sync(true, true);
-        assert_eq!(w.first.as_deref(), Some("마이크 없이 계속"));
         let first_batch = std::mem::take(&mut w.pending);
         assert_eq!(
             first_batch,
@@ -1906,7 +2032,6 @@ mod tests {
         w.sync(true, true);
         assert!(w.pending.is_empty());
         assert!(w.cleared.is_empty());
-        assert_eq!(w.first.as_deref(), Some("마이크 없이 계속"));
 
         // Reconnect clears warning and allows re-reporting on a subsequent disconnect.
         w.sync(false, true);
@@ -1993,11 +2118,90 @@ mod tests {
     #[test]
     fn stopped_clock_not_reported_as_paused() {
         let mut c = Clock::default();
+        assert!(c.is_active_paused());
         c.resume(10);
+        assert!(!c.is_active_paused());
         c.pause(20);
-        assert!(!c.stopped && c.paused());
+        assert!(c.is_active_paused());
         c.stopped = true;
-        assert!(!(!c.stopped && c.paused()));
+        assert!(!c.is_active_paused());
+    }
+
+    #[test]
+    fn start_timeout_sets_stop_and_cancel_without_blocking() {
+        let state = Arc::new(Shared::default());
+        let (tx, rx) = mpsc::channel();
+        let (_ready_tx, started_rx) = mpsc::sync_channel::<AppResult<()>>(1);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        // Simulate a hung startup worker that never signals `ready_tx` until released later.
+        let worker = thread::spawn(move || {
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            Err("녹화 시작 실패".into())
+        });
+
+        let t0 = Instant::now();
+        let err = match wait_recording_start(
+            started_rx,
+            Duration::from_millis(25),
+            Arc::clone(&state),
+            tx,
+            worker,
+            PathBuf::from("ignored.mp4"),
+        ) {
+            Ok(_) => panic!("timed out start must return Err"),
+            Err(e) => e,
+        };
+        assert_eq!(err, "녹화 시작 실패");
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(state.clock.lock().stopped);
+        assert!(state.is_cancelled());
+        assert!(state.start_timed_out.load(Ordering::Acquire));
+        assert_eq!(rx.try_recv(), Ok(Signal::Cancel));
+        let _ = release_tx.send(());
+    }
+
+    #[test]
+    fn audio_ready_timeout_detaches_and_falls_back_to_video_only() {
+        let state = Arc::new(Shared::default());
+        let pipe = Arc::new(PipeSync::default());
+        let (_ready_tx, ready_rx) = mpsc::sync_channel::<()>(1);
+        let (go_tx, go_rx) = mpsc::sync_channel::<bool>(1);
+        let (wake_tx, _wake_rx) = mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        // Simulate a hung WASAPI init that never sends on `ready_tx`.
+        let handle = thread::spawn(move || {
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            let _ = go_rx.recv_timeout(Duration::from_millis(10));
+        });
+        let mut worker = Some(AudioWorker {
+            pipe: Arc::clone(&pipe),
+            go_tx: Some(go_tx),
+            wake_tx,
+            handle: Some(handle),
+            ready: false,
+        });
+
+        let t0 = Instant::now();
+        let sound = wait_audio_ready(
+            ready_rx,
+            Duration::from_millis(25),
+            &state,
+            &pipe,
+            &mut worker,
+            (true, true),
+        );
+        assert!(!sound);
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(worker.is_none());
+        assert!(pipe.audio_aborted.load(Ordering::Acquire));
+        assert_eq!(
+            std::mem::take(&mut state.warnings.lock().pending),
+            vec![
+                ("mic-missing", "마이크 없이 계속".to_string()),
+                ("system-audio-missing", "시스템 소리 없이 계속".to_string()),
+            ]
+        );
+        let _ = release_tx.send(());
     }
 
     #[test]
@@ -2026,17 +2230,26 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         // Normal End signal wakes without marking cancelled so stop() still drains and finalizes.
         tx.send(Signal::End).unwrap();
-        assert_eq!(wait_signal(&state, &rx, Duration::from_secs(5)), (false, true));
+        assert_eq!(
+            wait_signal(&state, &rx, Duration::from_secs(5)),
+            (false, true)
+        );
         assert!(!state.is_cancelled());
 
         // Cancel signal marks cancelled and exits wait immediately.
         tx.send(Signal::Cancel).unwrap();
-        assert_eq!(wait_signal(&state, &rx, Duration::from_secs(5)), (true, true));
+        assert_eq!(
+            wait_signal(&state, &rx, Duration::from_secs(5)),
+            (true, true)
+        );
         assert!(state.is_cancelled());
 
         // Once cancelled is set, even an earlier queued Wake signal exits immediately.
         tx.send(Signal::Wake).unwrap();
-        assert_eq!(wait_signal(&state, &rx, Duration::from_secs(5)), (true, true));
+        assert_eq!(
+            wait_signal(&state, &rx, Duration::from_secs(5)),
+            (true, true)
+        );
     }
 
     #[test]
@@ -2184,7 +2397,10 @@ mod tests {
 
     #[test]
     fn mic_meter_uses_long_backoff_on_access_denied_and_device_in_use() {
-        assert_eq!(mic_meter_backoff(E_ACCESSDENIED), audio::RECONNECT_LONG_BACKOFF);
+        assert_eq!(
+            mic_meter_backoff(E_ACCESSDENIED),
+            audio::RECONNECT_LONG_BACKOFF
+        );
         assert_eq!(
             mic_meter_backoff(AUDCLNT_E_DEVICE_IN_USE),
             audio::RECONNECT_LONG_BACKOFF
@@ -2287,7 +2503,12 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
             p_clone.record_error(bad("녹화 처리 실패"));
         });
-        assert!(!send_encode_blocking(&tx, EncodeMsg::Flush, &state2, &pipe2));
+        assert!(!send_encode_blocking(
+            &tx,
+            EncodeMsg::Flush,
+            &state2,
+            &pipe2
+        ));
         failer.join().unwrap();
         assert!(pipe2.take_error().is_some());
 
@@ -2299,7 +2520,12 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
             p3_clone.encode_abort.store(true, Ordering::Release);
         });
-        assert!(!send_encode_blocking(&tx, EncodeMsg::Flush, &state3, &pipe3));
+        assert!(!send_encode_blocking(
+            &tx,
+            EncodeMsg::Flush,
+            &state3,
+            &pipe3
+        ));
         aborter.join().unwrap();
     }
 
@@ -2556,7 +2782,9 @@ mod tests {
         assert!(pipe.tdr_exhausted.load(Ordering::Acquire));
         assert!(!pipe.tdr_needed.load(Ordering::Acquire));
         assert!(pipe.encode_failed.load(Ordering::Acquire));
-        let err = pipe.take_error().expect("error recorded on post-reset rejection");
+        let err = pipe
+            .take_error()
+            .expect("error recorded on post-reset rejection");
         assert_eq!(err.code(), MF_E_DXGI_NEW_VIDEO_DEVICE);
     }
 
@@ -2581,12 +2809,81 @@ mod tests {
             go_tx: Some(go_tx),
             wake_tx,
             handle: Some(handle),
+            ready: false,
         };
+        worker.mark_ready();
         worker.start_processing();
         // Drop without calling join() (simulates panic unwind or early `?` return).
         let started = Instant::now();
         drop(worker);
         assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(pipe.video_done.load(Ordering::Acquire));
+        assert!(pipe.encode_abort.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn audio_worker_drop_before_ready_detaches_without_blocking() {
+        let pipe = Arc::new(PipeSync::default());
+        let (go_tx, go_rx) = mpsc::sync_channel::<bool>(1);
+        let (wake_tx, _wake_rx) = mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        // Simulate a hung WASAPI init that never returns before drop.
+        let handle = thread::spawn(move || {
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        });
+        let worker = AudioWorker {
+            pipe: Arc::clone(&pipe),
+            go_tx: Some(go_tx),
+            wake_tx,
+            handle: Some(handle),
+            ready: false,
+        };
+        assert!(!pipe.audio_aborted.load(Ordering::Acquire));
+        let started = Instant::now();
+        drop(worker);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(pipe.audio_aborted.load(Ordering::Acquire));
+        assert!(!pipe.video_done.load(Ordering::Acquire));
+        assert!(!pipe.encode_abort.load(Ordering::Acquire));
+        assert_eq!(go_rx.try_recv(), Ok(false));
+        let _ = release_tx.send(());
+    }
+
+    #[test]
+    fn wait_audio_ready_marks_worker_ready_so_drop_joins_cleanly() {
+        let state = Arc::new(Shared::default());
+        let pipe = Arc::new(PipeSync::default());
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<()>(1);
+        let (go_tx, go_rx) = mpsc::sync_channel::<bool>(1);
+        let (wake_tx, _wake_rx) = mpsc::sync_channel::<()>(1);
+        let exited = Arc::new(AtomicBool::new(false));
+        let t_exited = Arc::clone(&exited);
+        let handle = thread::spawn(move || {
+            let _ = ready_tx.send(());
+            let _ = go_rx.recv();
+            t_exited.store(true, Ordering::Release);
+        });
+        let mut worker = Some(AudioWorker {
+            pipe: Arc::clone(&pipe),
+            go_tx: Some(go_tx),
+            wake_tx,
+            handle: Some(handle),
+            ready: false,
+        });
+
+        let sound = wait_audio_ready(
+            ready_rx,
+            Duration::from_secs(1),
+            &state,
+            &pipe,
+            &mut worker,
+            (true, false),
+        );
+        assert!(sound);
+        assert!(worker.as_ref().is_some_and(|w| w.ready));
+        drop(worker);
+        assert!(exited.load(Ordering::Acquire));
+        assert!(!pipe.audio_aborted.load(Ordering::Acquire));
         assert!(pipe.video_done.load(Ordering::Acquire));
         assert!(pipe.encode_abort.load(Ordering::Acquire));
     }

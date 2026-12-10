@@ -160,12 +160,17 @@ pub fn remember_drag(w: &WebviewWindow) -> AppResult<()> {
 
 static PILL_DRAGGING: AtomicBool = AtomicBool::new(false);
 static PILL_HWND: AtomicIsize = AtomicIsize::new(0);
+static CAPTURE_EXCLUSION_SUPPORTED: AtomicBool = AtomicBool::new(true);
+
+pub fn capture_exclusion_supported() -> bool {
+    CAPTURE_EXCLUSION_SUPPORTED.load(Ordering::Acquire)
+}
 
 pub fn set_pill_hwnd(hwnd: isize) {
     PILL_HWND.store(hwnd, Ordering::Release);
 }
 
-pub fn clear_pill_hwnd() {
+fn clear_pill_hwnd() {
     PILL_HWND.store(0, Ordering::Release);
 }
 
@@ -240,31 +245,8 @@ unsafe extern "system" fn pill_proc(
         let mut r = RECT::default();
         if GetWindowRect(hwnd, &mut r).is_ok() {
             let state = app.state::<crate::state::Shell>();
-            let is_edge = state.session.lock().view.settings.hide_mode == nk_types::HideMode::Edge;
-            let anchor = if is_edge {
-                let current = Rect {
-                    x: r.left,
-                    y: r.top,
-                    w: (r.right - r.left).max(1) as u32,
-                    h: (r.bottom - r.top).max(1) as u32,
-                };
-                if let Some(snapped) = crate::windows::snap_edge_pill(app, current) {
-                    if snapped != current {
-                        let _ = place_hwnd(hwnd, snapped);
-                    }
-                    let mut final_r = RECT::default();
-                    if GetWindowRect(hwnd, &mut final_r).is_ok() {
-                        (final_r.right, final_r.bottom)
-                    } else {
-                        (snapped.x + snapped.w as i32, snapped.y + snapped.h as i32)
-                    }
-                } else {
-                    (r.right, r.bottom)
-                }
-            } else {
-                // Save bottom-right anchor so dragging while a panel is expanded keeps the pill anchored.
-                (r.right, r.bottom)
-            };
+            // Save bottom-right anchor so dragging while a panel is expanded keeps the pill anchored.
+            let anchor = (r.right, r.bottom);
             let mut s = state.session.lock();
             s.view.settings.pill_pos = Some(anchor);
             let mut view = s.view.clone();
@@ -360,7 +342,7 @@ pub fn restore_focus(handle: isize) {
     }
 }
 
-pub fn protect(w: &WebviewWindow, passive: bool) -> AppResult<()> {
+pub fn protect(w: &WebviewWindow, passive: bool) -> AppResult<bool> {
     let hwnd = HWND(w.hwnd().map_err(|e| e.to_string())?.0);
     unsafe {
         if passive {
@@ -372,14 +354,16 @@ pub fn protect(w: &WebviewWindow, passive: bool) -> AppResult<()> {
             );
         }
         if let Err(primary_err) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
+            CAPTURE_EXCLUSION_SUPPORTED.store(false, Ordering::Release);
             log::warn!(
-                "WDA_EXCLUDEFROMCAPTURE failed ({primary_err}); falling back to WDA_MONITOR"
+                "WDA_EXCLUDEFROMCAPTURE failed for '{}' ({primary_err}); continuing without capture exclusion",
+                w.label()
             );
-            SetWindowDisplayAffinity(hwnd, WDA_MONITOR)
-                .map_err(|e| format!("창 캡처 제외 설정 실패 ({e})"))?;
+            return Ok(false);
         }
     }
-    Ok(())
+    CAPTURE_EXCLUSION_SUPPORTED.store(true, Ordering::Release);
+    Ok(true)
 }
 
 unsafe fn place_hwnd(hwnd: HWND, rect: Rect) -> AppResult<()> {
@@ -446,7 +430,10 @@ pub fn window_hit(handle: i64) -> Option<WindowHit> {
         let class_len = GetClassNameW(hwnd, &mut class_buf);
         if class_len > 0 {
             let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
-            if matches!(class_name.as_str(), "Progman" | "WorkerW") {
+            if matches!(
+                class_name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
                 return None;
             }
         }

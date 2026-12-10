@@ -22,8 +22,9 @@ Thank you for your interest in improving **Noknok**!
 All pull requests must pass:
 ```powershell
 node scripts/check-ui.mjs
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 ```
 
 ## Licensing

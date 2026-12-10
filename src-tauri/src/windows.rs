@@ -84,8 +84,8 @@ fn ensure(app: &AppHandle, label: &str, url: String, size: (f64, f64)) -> AppRes
     if let Some(w) = app.get_webview_window(label) {
         return Ok(w);
     }
-    let is_frame = label == "frame" || label.starts_with("frame-");
-    let is_hud = label == "hud" || label.starts_with("hud-");
+    let is_frame = label.starts_with("frame-");
+    let is_hud = label.starts_with("hud-");
     let passive = label == "pill" || is_frame || is_hud;
     let panel = matches!(label, "settings" | "trim");
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
@@ -113,9 +113,12 @@ fn ensure(app: &AppHandle, label: &str, url: String, size: (f64, f64)) -> AppRes
         builder = builder.min_inner_size(520., 400.);
     }
     let w = builder.build().map_err(err)?;
-    if let Err(e) = native::protect(&w, passive) {
-        let _ = w.destroy();
-        return Err(e);
+    match native::protect(&w, passive) {
+        Ok(_) => {}
+        Err(e) => {
+            let _ = w.destroy();
+            return Err(e);
+        }
     }
     if is_frame {
         w.set_ignore_cursor_events(true).map_err(err)?;
@@ -160,7 +163,7 @@ fn ensure(app: &AppHandle, label: &str, url: String, size: (f64, f64)) -> AppRes
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 crate::commands::cancel_export(handle.clone());
-                let _ = reused.emit("trim-reset", ());
+                let _ = reused.emit_to("trim", "trim-reset", ());
                 let _ = reused.hide();
             }
         });
@@ -251,9 +254,6 @@ fn place_pill_initial(
         },
     )?;
     app.state::<Mutex<PillWindow>>().lock().awaiting_monitor = false;
-    if settings.hide_mode == HideMode::Edge {
-        edge_mode(app, true)?;
-    }
     Ok(true)
 }
 
@@ -279,7 +279,6 @@ pub fn init_pill(app: &AppHandle) -> AppResult<()> {
 
 #[derive(Default)]
 struct PillWindow {
-    floating_anchor: Option<(i32, i32)>,
     motion_id: u64,
     pending_hide: bool,
     last_hide: Option<&'static str>,
@@ -293,6 +292,14 @@ pub fn pill_awaiting_monitor(app: &AppHandle) -> bool {
 
 fn selecting(phase: Phase) -> bool {
     matches!(phase, Phase::Selecting | Phase::Countdown)
+}
+
+fn recording_active(phase: Phase) -> bool {
+    matches!(phase, Phase::Recording | Phase::Paused)
+}
+
+fn pill_blocked_phase(phase: Phase) -> bool {
+    selecting(phase) || recording_active(phase)
 }
 
 pub fn set_pill_always_on_top(app: &AppHandle, on: bool) -> AppResult<()> {
@@ -318,7 +325,7 @@ pub fn toggle_pill(app: &AppHandle) -> AppResult<()> {
     let window = w.clone();
     let app_handle = app.clone();
     w.run_on_main_thread(move || {
-        if selecting(snapshot(&app_handle).phase) {
+        if pill_blocked_phase(snapshot(&app_handle).phase) {
             return;
         }
         let res = (|| -> AppResult<()> {
@@ -346,7 +353,7 @@ pub fn bring_pill_front(app: &AppHandle) -> AppResult<()> {
     let app_handle = app.clone();
     w.run_on_main_thread(move || {
         let v = snapshot(&app_handle);
-        if selecting(v.phase) {
+        if pill_blocked_phase(v.phase) {
             return;
         }
         if window.state::<Mutex<PillWindow>>().lock().awaiting_monitor {
@@ -379,6 +386,8 @@ pub fn bring_pill_front(app: &AppHandle) -> AppResult<()> {
 fn pill_visibility_target(v: &AppSnapshot) -> (bool, &'static str) {
     if selecting(v.phase) {
         (false, "select")
+    } else if recording_active(v.phase) {
+        (false, "recording")
     } else if v.settings.hide_mode == HideMode::Tray {
         (false, "tray")
     } else {
@@ -398,7 +407,7 @@ pub fn pill_visibility(app: &AppHandle) -> AppResult<()> {
 }
 
 pub fn show_pill(w: &WebviewWindow) -> AppResult<()> {
-    if selecting(snapshot(w.app_handle()).phase)
+    if pill_blocked_phase(snapshot(w.app_handle()).phase)
         || w.state::<Mutex<PillWindow>>().lock().awaiting_monitor
     {
         return Ok(());
@@ -407,8 +416,11 @@ pub fn show_pill(w: &WebviewWindow) -> AppResult<()> {
 }
 
 pub fn hide_pill(w: &WebviewWindow) -> AppResult<()> {
-    if selecting(snapshot(w.app_handle()).phase) {
+    let phase = snapshot(w.app_handle()).phase;
+    if selecting(phase) {
         motion(w, false, "select", false)
+    } else if recording_active(phase) {
+        motion(w, false, "recording", false)
     } else {
         // A second tray click during the exit animation reverses it.
         motion(w, false, "tray", true)
@@ -501,17 +513,7 @@ pub fn layout(app: &AppHandle, width: f64, height: f64) -> AppResult<()> {
     let a = mon.work_area();
     let width = ((width * scale).ceil() as u32).clamp(1, a.size.width.max(1));
     let height = ((height * scale).ceil() as u32).clamp(1, a.size.height.max(1));
-    let in_edge = snapshot(app).settings.hide_mode == HideMode::Edge
-        || app
-            .state::<Mutex<PillWindow>>()
-            .lock()
-            .floating_anchor
-            .is_some();
-    let right = if in_edge {
-        a.position.x + a.size.width as i32
-    } else {
-        pos.x + size.width as i32
-    };
+    let right = pos.x + size.width as i32;
     let max_x = a.position.x + a.size.width.saturating_sub(width) as i32;
     let max_y = a.position.y + a.size.height.saturating_sub(height) as i32;
     let x = (right - width as i32).clamp(a.position.x, max_x);
@@ -564,66 +566,6 @@ pub fn hud_layout(app: &AppHandle, width: f64, height: f64) -> AppResult<()> {
     )
 }
 
-pub fn edge_mode(app: &AppHandle, entering: bool) -> AppResult<()> {
-    let w = pill(app)?;
-    if app.state::<Mutex<PillWindow>>().lock().awaiting_monitor {
-        return Ok(());
-    }
-    let pos = w.outer_position().map_err(err)?;
-    let size = w.outer_size().map_err(err)?;
-    let state = app.state::<Mutex<PillWindow>>();
-    let mon = w
-        .current_monitor()
-        .map_err(err)?
-        .or(app.primary_monitor().map_err(err)?)
-        .ok_or("모니터 없음")?;
-    let a = mon.work_area();
-    let (right, bottom) = if entering {
-        let bottom = pos.y + size.height as i32;
-        state.lock().floating_anchor = Some((pos.x + size.width as i32, bottom));
-        (a.position.x + a.size.width as i32, bottom)
-    } else if let Some(anchor) = state.lock().floating_anchor.take() {
-        anchor
-    } else {
-        return Ok(());
-    };
-    let max_x = a.position.x + a.size.width.saturating_sub(size.width) as i32;
-    let max_y = a.position.y + a.size.height.saturating_sub(size.height) as i32;
-    let x = (right - size.width as i32).clamp(a.position.x, max_x);
-    let y = (bottom - size.height as i32).clamp(a.position.y, max_y);
-    native::place(
-        &w,
-        Rect {
-            x,
-            y,
-            w: size.width,
-            h: size.height,
-        },
-    )
-}
-
-pub fn snap_edge_pill(app: &AppHandle, current: Rect) -> Option<Rect> {
-    let w = pill(app).ok()?;
-    let mon = w
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten())?;
-    let a = mon.work_area();
-    let width = current.w.clamp(1, a.size.width.max(1));
-    let height = current.h.clamp(1, a.size.height.max(1));
-    let max_x = a.position.x + a.size.width.saturating_sub(width) as i32;
-    let max_y = a.position.y + a.size.height.saturating_sub(height) as i32;
-    let y = (current.y + current.h as i32 - height as i32).clamp(a.position.y, max_y);
-    app.state::<Mutex<PillWindow>>().lock().floating_anchor = None;
-    Some(Rect {
-        x: max_x,
-        y,
-        w: width,
-        h: height,
-    })
-}
-
 fn emit_state_on_main(app: &AppHandle, mut view: AppSnapshot) {
     crate::state::sync_derived(&mut view);
     let _ = app.emit("state", view);
@@ -648,6 +590,43 @@ pub fn run_display_relayout(app: &AppHandle) {
     }
 }
 
+fn reposition_pill_rect(
+    pos: (i32, i32),
+    size: (u32, u32),
+    work: Rect,
+    scale: f64,
+    last_logical_size: Option<(f64, f64)>,
+) -> Rect {
+    let (target_w, target_h) = match last_logical_size {
+        Some((logical_w, logical_h)) if scale.is_finite() && scale > 0.0 => (
+            ((logical_w * scale).ceil() as u32).clamp(1, work.w.max(1)),
+            ((logical_h * scale).ceil() as u32).clamp(1, work.h.max(1)),
+        ),
+        _ => (
+            size.0.clamp(1, work.w.max(1)),
+            size.1.clamp(1, work.h.max(1)),
+        ),
+    };
+    let max_x = work.x + work.w.saturating_sub(target_w) as i32;
+    let max_y = work.y + work.h.saturating_sub(target_h) as i32;
+    let anchored_x = pos
+        .0
+        .saturating_add(size.0 as i32)
+        .saturating_sub(target_w as i32);
+    let anchored_y = pos
+        .1
+        .saturating_add(size.1 as i32)
+        .saturating_sub(target_h as i32);
+    let x = anchored_x.clamp(work.x, max_x);
+    let y = anchored_y.clamp(work.y, max_y);
+    Rect {
+        x,
+        y,
+        w: target_w,
+        h: target_h,
+    }
+}
+
 pub fn reposition_pill_for_display(app: &AppHandle, apply_visibility: bool) -> AppResult<()> {
     let w = pill(app)?;
     let shell = app.state::<Shell>();
@@ -655,14 +634,6 @@ pub fn reposition_pill_for_display(app: &AppHandle, apply_visibility: bool) -> A
     let current_monitors =
         monitors(app).inspect_err(|_| shell.relayout_dirty.store(true, Ordering::Release))?;
     let pill_state = app.state::<Mutex<PillWindow>>();
-    {
-        let mut p = pill_state.lock();
-        if p.floating_anchor
-            .is_some_and(|anchor| find_monitor_for_anchor(&current_monitors, anchor).is_none())
-        {
-            p.floating_anchor = None;
-        }
-    }
     if current_monitors.is_empty() {
         pill_state.lock().awaiting_monitor = true;
         shell.relayout_dirty.store(true, Ordering::Release);
@@ -709,10 +680,9 @@ pub fn reposition_pill_for_display(app: &AppHandle, apply_visibility: bool) -> A
         }
         return Ok(());
     }
-    let hide_mode = shell.session.lock().view.settings.hide_mode;
     let pos = w.outer_position().map_err(err)?;
     let size = w.outer_size().map_err(err)?;
-    let a = match w
+    let (a, scale) = match w
         .current_monitor()
         .ok()
         .flatten()
@@ -720,44 +690,43 @@ pub fn reposition_pill_for_display(app: &AppHandle, apply_visibility: bool) -> A
     {
         Some(mon) => {
             let wa = mon.work_area();
-            Rect {
-                x: wa.position.x,
-                y: wa.position.y,
-                w: wa.size.width,
-                h: wa.size.height,
-            }
+            (
+                Rect {
+                    x: wa.position.x,
+                    y: wa.position.y,
+                    w: wa.size.width,
+                    h: wa.size.height,
+                },
+                mon.scale_factor(),
+            )
         }
-        None => current_monitors
-            .iter()
-            .find(|m| m.primary)
-            .or(current_monitors.first())
-            .ok_or("모니터 없음")?
-            .work,
+        None => {
+            let mon = current_monitors
+                .iter()
+                .find(|m| m.primary)
+                .or(current_monitors.first())
+                .ok_or("모니터 없음")?;
+            (mon.work, mon.scale)
+        }
     };
-    let max_x = a.x + a.w.saturating_sub(size.width) as i32;
-    let max_y = a.y + a.h.saturating_sub(size.height) as i32;
-    let (x, y) = if hide_mode == HideMode::Edge {
-        (max_x, pos.y.clamp(a.y, max_y))
-    } else {
-        (pos.x.clamp(a.x, max_x), pos.y.clamp(a.y, max_y))
-    };
-    let moved = x != pos.x || y != pos.y;
-    if moved {
-        native::place(
-            &w,
-            Rect {
-                x,
-                y,
-                w: size.width,
-                h: size.height,
-            },
-        )?;
+    let last_logical_size = pill_state.lock().last_logical_size;
+    let target = reposition_pill_rect(
+        (pos.x, pos.y),
+        (size.width, size.height),
+        a,
+        scale,
+        last_logical_size,
+    );
+    let changed =
+        target.x != pos.x || target.y != pos.y || target.w != size.width || target.h != size.height;
+    if changed {
+        native::place(&w, target)?;
     }
-    let new_anchor = (x + size.width as i32, y + size.height as i32);
+    let new_anchor = (target.x + target.w as i32, target.y + target.h as i32);
     let view = {
         let mut s = shell.session.lock();
         s.view.monitors = current_monitors;
-        if moved || s.view.settings.pill_pos.is_some() {
+        if changed || s.view.settings.pill_pos.is_some() {
             s.view.settings.pill_pos = Some(new_anchor);
         }
         s.view.clone()
@@ -799,9 +768,14 @@ pub fn hide_recording(app: &AppHandle) {
         }
     }
     for (id, w) in app.webview_windows() {
-        if id == "hud" || id == "frame" || id.starts_with("hud-") || id.starts_with("frame-") {
+        if id.starts_with("hud-") || id.starts_with("frame-") {
             let _ = native::hide_overlay(&w);
             let _ = w.destroy();
+        }
+    }
+    if snapshot(app).phase == Phase::Saving {
+        if let Err(e) = pill_visibility(app) {
+            log::warn!("pill visibility after stop: {e}");
         }
     }
 }
@@ -837,7 +811,10 @@ pub fn selection(app: &AppHandle, monitors: &[MonitorInfo]) -> AppResult<()> {
                 .ok()
                 .zip(w.outer_size().ok())
                 .is_some_and(|(p, s)| {
-                    p.x == m.rect.x && p.y == m.rect.y && s.width == m.rect.w && s.height == m.rect.h
+                    p.x == m.rect.x
+                        && p.y == m.rect.y
+                        && s.width == m.rect.w
+                        && s.height == m.rect.h
                 });
             if *old_rect != m.rect || !actual_matches {
                 native::place(&w, m.rect)?;
@@ -878,7 +855,11 @@ pub fn selection(app: &AppHandle, monitors: &[MonitorInfo]) -> AppResult<()> {
             next_layout.push((label, m.id.clone(), m.rect));
         }
     }
-    focused.ok_or("모니터 없음")?.set_focus().map_err(err)?;
+    let focused_win = focused.ok_or("모니터 없음")?;
+    let phase = shell.session.lock().view.phase;
+    if phase != Phase::Countdown {
+        focused_win.set_focus().map_err(err)?;
+    }
     shell.session.lock().selection_layout = next_layout;
     Ok(())
 }
@@ -929,21 +910,25 @@ pub fn recording(app: &AppHandle, target: &Target, hint: bool) -> AppResult<()> 
         s.window_gen += 1;
         s.window_gen
     };
-    if matches!(target, Target::Region { .. }) {
+    if matches!(target, Target::Region { .. }) && native::capture_exclusion_supported() {
         let frame_label = format!("frame-{win_gen}");
         let w = ensure(app, &frame_label, "frame.html".into(), (32., 32.))?;
-        app.state::<Shell>().session.lock().frame_label = Some(frame_label);
-        let border = (2.0 * m.scale).ceil().max(1.0) as i32;
-        native::place(
-            &w,
-            Rect {
-                x: r.x - border,
-                y: r.y - border,
-                w: r.w + (border as u32) * 2,
-                h: r.h + (border as u32) * 2,
-            },
-        )?;
-        native::show_passive(&w)?;
+        if native::capture_exclusion_supported() {
+            app.state::<Shell>().session.lock().frame_label = Some(frame_label);
+            let border = (2.0 * m.scale).ceil().max(1.0) as i32;
+            native::place(
+                &w,
+                Rect {
+                    x: r.x - border,
+                    y: r.y - border,
+                    w: r.w + (border as u32) * 2,
+                    h: r.h + (border as u32) * 2,
+                },
+            )?;
+            native::show_passive(&w)?;
+        } else {
+            let _ = w.destroy();
+        }
     }
     let hud_label = format!("hud-{win_gen}");
     let w = ensure(app, &hud_label, "hud.html".into(), (360., logical_h))?;
@@ -958,4 +943,102 @@ pub fn recording(app: &AppHandle, target: &Target, hint: bool) -> AppResult<()> 
         },
     )?;
     native::show_passive(&w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reposition_pill_uses_ceil_and_preserves_bottom_right_anchor() {
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        // Fractional DPI (1.25x): 272.2 * 1.25 = 340.25 -> ceil 341; 64.2 * 1.25 = 80.25 -> ceil 81.
+        // Old rect at 1.0x had bottom-right anchor (1000, 900).
+        let r = reposition_pill_rect((728, 836), (272, 64), work, 1.25, Some((272.2, 64.2)));
+        assert_eq!(r.w, 341);
+        assert_eq!(r.h, 81);
+        assert_eq!(r.x + r.w as i32, 1000);
+        assert_eq!(r.y + r.h as i32, 900);
+
+        // When enlarged near top-left edge, coordinates clamp cleanly inside work area.
+        let clamped = reposition_pill_rect((10, 10), (200, 50), work, 1.5, Some((272.0, 64.0)));
+        assert_eq!(clamped.w, 408);
+        assert_eq!(clamped.h, 96);
+        assert_eq!(clamped.x, 0);
+        assert_eq!(clamped.y, 0);
+    }
+
+    #[test]
+    fn pill_visibility_target_hides_during_recording_and_shows_for_saving_and_idle() {
+        let make = |phase: Phase, hide_mode: HideMode| {
+            let mut snap = AppSnapshot {
+                phase,
+                ..Default::default()
+            };
+            snap.settings.hide_mode = hide_mode;
+            snap
+        };
+
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Selecting, HideMode::None)),
+            (false, "select")
+        );
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Countdown, HideMode::None)),
+            (false, "select")
+        );
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Recording, HideMode::None)),
+            (false, "recording")
+        );
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Paused, HideMode::None)),
+            (false, "recording")
+        );
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Saving, HideMode::None)),
+            (true, "none")
+        );
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Idle, HideMode::None)),
+            (true, "none")
+        );
+
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Selecting, HideMode::Tray)),
+            (false, "select")
+        );
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Countdown, HideMode::Tray)),
+            (false, "select")
+        );
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Recording, HideMode::Tray)),
+            (false, "recording")
+        );
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Paused, HideMode::Tray)),
+            (false, "recording")
+        );
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Saving, HideMode::Tray)),
+            (false, "tray")
+        );
+        assert_eq!(
+            pill_visibility_target(&make(Phase::Idle, HideMode::Tray)),
+            (false, "tray")
+        );
+
+        assert!(pill_blocked_phase(Phase::Selecting));
+        assert!(pill_blocked_phase(Phase::Countdown));
+        assert!(pill_blocked_phase(Phase::Recording));
+        assert!(pill_blocked_phase(Phase::Paused));
+        assert!(!pill_blocked_phase(Phase::Saving));
+        assert!(!pill_blocked_phase(Phase::Idle));
+    }
 }

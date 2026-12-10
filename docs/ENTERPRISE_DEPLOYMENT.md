@@ -1,96 +1,97 @@
-# Noknok 엔터프라이즈 배포 및 보안 감사 가이드
+# Noknok Enterprise Deployment and Security Audit Guide
+**English** | [한국어](ENTERPRISE_DEPLOYMENT.ko.md)
 
-이 문서는 사내 폐쇄망(Air-gapped), MDM/SCCM/Intune, EDR 환경에서 **Noknok(녹녹)** Windows 데스크톱 설치 파일(MSI / NSIS)을 안전하게 배포·서명·제거·감사하기 위한 운영 기준을 정리합니다.
+This document defines operational guidelines for safely deploying, signing, uninstalling, and auditing the **Noknok** Windows desktop installers (MSI / NSIS) in air-gapped corporate networks and MDM/SCCM/Intune and EDR environments.
 
 ---
 
-## 1. 설치 범위 일원화 (`perMachine`)
+## 1. Unified Install Scope (`perMachine`)
 
-Noknok은 MSI(WiX)와 NSIS 설치 프로그램의 설치 범위를 모두 **컴퓨터 전체(`perMachine`)**로 일원화했습니다 (`src-tauri/tauri.conf.json`).
+Noknok uses a single install scope, **machine-wide (`perMachine`)**, for both the MSI (WiX) and NSIS installers (`src-tauri/tauri.conf.json`).
 
-| 항목 | MSI (WiX) | NSIS (`*-setup.exe`) |
+| Item | MSI (WiX) | NSIS (`*-setup.exe`) |
 |---|---|---|
-| 설치 범위 | `InstallScope="perMachine"` | `installMode: "perMachine"` |
-| 기본 설치 경로 | `C:\Program Files\Noknok` | `C:\Program Files\Noknok` |
-| 제거 정보 레지스트리 | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\...` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Noknok` |
-| WebView2 다운로드 부트스트래퍼 | 비활성화 (`webviewInstallMode: skip`) | 비활성화 (`webviewInstallMode: skip`) |
-| 지원 설치 UI 언어 | `ko-KR`, `en-US`, `ja-JP`, `zh-CN` | `Korean`, `English`, `Japanese`, `SimpChinese` |
+| Install scope | `InstallScope="perMachine"` | `installMode: "perMachine"` |
+| Default install path | `C:\Program Files\Noknok` | `C:\Program Files\Noknok` |
+| Uninstall registry key | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\...` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Noknok` |
+| WebView2 download bootstrapper | Disabled (`webviewInstallMode: skip`) | Disabled (`webviewInstallMode: skip`) |
+| Supported installer UI languages | `ko-KR`, `en-US`, `ja-JP`, `zh-CN` | `Korean`, `English`, `Japanese`, `SimpChinese` |
 
 > [!NOTE]
-> **기존 `currentUser` 설치본 마이그레이션 안내**
-> 과거 `currentUser` 모드로 `%LOCALAPPDATA%\Noknok`에 설치된 PC에 `perMachine` 버전을 배포할 경우, 중복 항목 방지를 위해 기존 사용자 설치본을 먼저 제거한 뒤 `perMachine` 패키지를 배포하는 것을 권장합니다.
+> **Migrating existing `currentUser` installations**
+> When deploying the `perMachine` version to PCs that previously installed Noknok in `currentUser` mode under `%LOCALAPPDATA%\Noknok`, uninstall the existing per-user installation first and then deploy the `perMachine` package to avoid duplicate entries.
 
 ---
 
-## 2. 무인(Silent) 설치 및 제거 명령
+## 2. Silent Install and Uninstall Commands
 
-관리자 권한(SYSTEM 또는 Elevated Administrator)에서 실행합니다.
+Run with administrative privileges (SYSTEM or an elevated administrator).
 
-### 2.1 MSI (WiX) — 권장 (SCCM / Intune / GPO)
+### 2.1 MSI (WiX) — Recommended (SCCM / Intune / GPO)
 
-- **무인 설치 (로그 기록 포함)**:
+- **Silent install (with logging)**:
   ```cmd
-  msiexec /i "Noknok_0.1.2_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-install.log"
+  msiexec /i "Noknok_0.1.3_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-install.log"
   ```
-- **설치 경로 지정 무인 설치**:
+- **Silent install to a custom path**:
   ```cmd
-  msiexec /i "Noknok_0.1.2_x64_ko-KR.msi" INSTALLDIR="C:\Program Files\Noknok" /qn /norestart
+  msiexec /i "Noknok_0.1.3_x64_ko-KR.msi" INSTALLDIR="C:\Program Files\Noknok" /qn /norestart
   ```
-- **무인 제거 (MSI 파일 기준)**:
+- **Silent uninstall (by MSI file)**:
   ```cmd
-  msiexec /x "Noknok_0.1.2_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-uninstall.log"
+  msiexec /x "Noknok_0.1.3_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-uninstall.log"
   ```
-- **무인 제거 (`ProductCode` 기준)**:
+- **Silent uninstall (by `ProductCode`)**:
   ```cmd
   msiexec /x {PRODUCT-CODE-GUID} /qn /norestart
   ```
 
 ### 2.2 NSIS (`*-setup.exe`)
 
-- **무인 설치**:
+- **Silent install**:
   ```cmd
-  "Noknok_0.1.2_x64-setup.exe" /S
+  "Noknok_0.1.3_x64-setup.exe" /S
   ```
-- **설치 경로 지정 무인 설치** (`/D=`는 반드시 마지막 인자, 따옴표 없이 지정):
+- **Silent install to a custom path** (`/D=` must be the last argument and must not be quoted):
   ```cmd
-  "Noknok_0.1.2_x64-setup.exe" /S /D=C:\Program Files\Noknok
+  "Noknok_0.1.3_x64-setup.exe" /S /D=C:\Program Files\Noknok
   ```
-- **무인 제거 (임시 캐시·복구·로그 및 `Run` 자동 시작 항목 정리, 사용자 `settings.json` 보존)**:
+- **Silent uninstall (removes temporary cache, recovery data, logs, and the `Run` autostart entry; keeps the user's `settings.json`)**:
   ```cmd
   "C:\Program Files\Noknok\uninstall.exe" /S
   ```
-- **무인 완전 제거 (사용자 `settings.json` 포함 삭제)**:
+- **Silent full uninstall (also deletes the user's `settings.json`)**:
   ```cmd
   "C:\Program Files\Noknok\uninstall.exe" /S /DELETEAPPDATA
   ```
 
 ---
 
-## 3. WebView2 런타임 사전 배포 정책 (`skip`)
+## 3. WebView2 Runtime Pre-Deployment Policy (`skip`)
 
-### 3.1 `webviewInstallMode: { "type": "skip" }` 채택 이유
+### 3.1 Why `webviewInstallMode: { "type": "skip" }` Is Used
 
-Tauri 기본값인 `downloadBootstrapper`는 MSI 설치 중 다음과 같은 커스텀 액션을 실행합니다:
-- 숨김 창 `powershell.exe -NoProfile -windowstyle hidden` 프로세스 기동
-- `Invoke-WebRequest`로 외부 URL(`https://go.microsoft.com/fwlink/p/?LinkId=2124703`)에서 부트스트래퍼 다운로드 및 실행
+Tauri's default, `downloadBootstrapper`, runs a custom action during MSI installation that:
+- Launches a hidden `powershell.exe -NoProfile -windowstyle hidden` process
+- Uses `Invoke-WebRequest` to download and run the bootstrapper from an external URL (`https://go.microsoft.com/fwlink/p/?LinkId=2124703`)
 
-이 동작은 **폐쇄망 환경에서 설치 실패**를 유발하며, 기업 **EDR/SIEM에서 악성 다운로더 행위(LOLBins)**로 경보를 발생시킵니다. Noknok은 `webviewInstallMode: { "type": "skip" }`을 기본 적용하여 설치 중 외부 네트워크 접속과 숨김 PowerShell 실행을 원천 차단했습니다.
+This behavior **causes installation to fail on air-gapped networks** and triggers **malicious downloader (LOLBins) alerts in corporate EDR/SIEM**. Noknok applies `webviewInstallMode: { "type": "skip" }` by default, which completely eliminates external network access and hidden PowerShell execution during installation.
 
-### 3.2 사내 WebView2 사전 배포 및 탐지 기준
+### 3.2 Internal WebView2 Pre-Deployment and Detection
 
-- **Windows 11**: Microsoft Edge WebView2 런타임이 OS에 기본 탑재되어 있습니다.
-- **Windows 10**: 배포 전 SCCM/Intune/GPO로 Microsoft 공식 **Evergreen Standalone Installer (x64)**(`MicrosoftEdgeWebView2RuntimeInstallerX64.exe /silent /install`)를 사전 배포하세요.
-- **설치 여부 확인 레지스트리 키**:
-  - x64 시스템 설치: `HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` → `pv`
-  - x86 시스템 설치: `HKLM\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` → `pv`
-  - 사용자 설치: `HKCU\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` → `pv`
+- **Windows 11**: The Microsoft Edge WebView2 Runtime ships with the OS.
+- **Windows 10**: Before deployment, pre-deploy Microsoft's official **Evergreen Standalone Installer (x64)** (`MicrosoftEdgeWebView2RuntimeInstallerX64.exe /silent /install`) via SCCM/Intune/GPO.
+- **Registry keys for detecting the installation**:
+  - x64 system install: `HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` → `pv`
+  - x86 system install: `HKLM\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` → `pv`
+  - Per-user install: `HKCU\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` → `pv`
 
-### 3.3 특수 배포용 오프라인 번들 오버라이드 방법
+### 3.3 Overriding with an Offline Bundle for Special Deployments
 
-WebView2가 사전에 설치되어 있지 않은 오프라인 PC를 위해 설치 파일 자체에 WebView2 오프라인 설치기를 내장해야 하는 경우, `tauri.conf.json`을 영구 수정하지 않고 빌드 시 `--config` 인자로 오버라이드할 수 있습니다.
+If you need to embed the WebView2 offline installer in the installer itself for offline PCs that do not have WebView2 pre-installed, you can override the setting at build time with the `--config` argument instead of permanently modifying `tauri.conf.json`.
 
-1. Microsoft에서 `MicrosoftEdgeWebView2RuntimeInstallerX64.exe`를 내려받아 사내 검증(해시/서명 확인) 후 `src-tauri/` 하위(예: `src-tauri/webview2/MicrosoftEdgeWebView2RuntimeInstallerX64.exe`)에 배치합니다.
-2. Windows PowerShell 5.1의 인라인 JSON 따옴표 파싱 깨짐을 방지하기 위해 오버라이드 파일(예: `src-tauri/tauri.offline.conf.json`)을 작성합니다:
+1. Download `MicrosoftEdgeWebView2RuntimeInstallerX64.exe` from Microsoft, validate it internally (hash/signature check), and place it under `src-tauri/` (e.g. `src-tauri/webview2/MicrosoftEdgeWebView2RuntimeInstallerX64.exe`).
+2. To avoid Windows PowerShell 5.1 breaking the quotes of inline JSON, create an override file (e.g. `src-tauri/tauri.offline.conf.json`):
    ```json
    {
      "bundle": {
@@ -103,47 +104,47 @@ WebView2가 사전에 설치되어 있지 않은 오프라인 PC를 위해 설�
      }
    }
    ```
-   (고정 런타임 폴더를 포함해야 하는 경우 `"type": "fixedRuntime", "path": "..."`를 사용합니다.)
-3. 프로젝트에 포함된 Tauri CLI(`npx tauri`)로 오버라이드 파일을 지정해 빌드합니다:
+   (If you need to include a fixed runtime folder, use `"type": "fixedRuntime", "path": "..."`.)
+3. Build with the project's bundled Tauri CLI (`npx tauri`), specifying the override file:
    ```powershell
    npx tauri build --config src-tauri/tauri.offline.conf.json
    ```
 
 ---
 
-## 4. Authenticode 코드 서명 파이프라인
+## 4. Authenticode Code Signing Pipeline
 
-`scripts/sign-release.ps1`은 Windows SDK의 `signtool.exe`를 자동 탐색하여 **SHA-256 해시(`/fd SHA256 /td SHA256`) + RFC 3161 타임스탬프(`/tr`)** 서명 및 **`signtool verify /pa /tw`** (인증서 체인 + 타임스탬프 필수 검증)을 수행합니다.
+`scripts/sign-release.ps1` automatically locates `signtool.exe` from the Windows SDK, signs with a **SHA-256 digest (`/fd SHA256 /td SHA256`) + RFC 3161 timestamp (`/tr`)**, and runs **`signtool verify /pa /tw`** (mandatory certificate chain + timestamp verification).
 
-### 4.1 인증서 환경 변수 설정
+### 4.1 Certificate Environment Variables
 
-다음 두 방식 중 **하나만** 설정합니다.
+Configure **only one** of the following two methods.
 
-1. **인증서 저장소 / HSM / EV USB 토큰 (권장)**:
+1. **Certificate store / HSM / EV USB token (recommended)**:
    ```powershell
    $env:NOKNOK_SIGN_THUMBPRINT = "0123456789ABCDEF0123456789ABCDEF01234567"
-   # 필요 시 저장소 지정:
+   # Specify the store if needed:
    # $env:NOKNOK_SIGN_STORE = "My"
    # $env:NOKNOK_SIGN_MACHINE_STORE = "1"
    ```
-2. **PFX 파일 (CI 보안 시크릿)**:
+2. **PFX file (CI secret)**:
    ```powershell
    $env:NOKNOK_SIGN_PFX = "C:\secure\codesign.pfx"
    $env:NOKNOK_SIGN_PASSWORD = "<secret-password>"
    ```
-   - `scripts/sign-release.ps1`은 `signtool.exe` 명령줄에 `/p <password>` 평문을 절대 전달하지 않습니다. 대신 PowerShell `Import-PfxCertificate`(`SecureString`)로 `Cert:\CurrentUser\My`에 임시 적재한 뒤 획득한 지문(`/sha1`)으로 서명하고, `try / finally` 블록에서 임시 인증서를 즉시 삭제합니다(Windows Event ID 4688 / Sysmon 프로세스 로그에 비밀번호 0바이트 노출).
-3. **타임스탬프 서버(선택, 기본값 `http://timestamp.digicert.com`)**:
+   - `scripts/sign-release.ps1` never passes the password in plain text as `/p <password>` on the `signtool.exe` command line. Instead, it temporarily imports the certificate into `Cert:\CurrentUser\My` with PowerShell `Import-PfxCertificate` (`SecureString`), signs using the resulting thumbprint (`/sha1`), and removes the temporary certificate immediately in a `try / finally` block (zero bytes of the password are exposed in Windows Event ID 4688 / Sysmon process logs).
+3. **Timestamp server (optional, default `http://timestamp.digicert.com`)**:
    ```powershell
    $env:NOKNOK_TIMESTAMP_URL = "http://timestamp.digicert.com"
    ```
    > [!IMPORTANT]
-   > `NOKNOK_SIGN_PASSWORD` 값은 스크립트 로그와 자식 프로세스 명령줄 어디에도 출력·전달되지 않습니다. CI/CD에서는 마스킹된 시크릿으로 주입하고 작업 종료 후 즉시 환경 변수를 해제하세요.
+   > The `NOKNOK_SIGN_PASSWORD` value is never printed to script logs or passed on any child process command line. In CI/CD, inject it as a masked secret and unset the environment variable immediately after the job finishes.
 
-### 4.2 Tauri `signCommand` 연동 (빌드 시점 전체 산출물 자동 서명 — WDAC/AppLocker 필수 권장)
+### 4.2 Tauri `signCommand` Integration (Automatic Signing of All Artifacts at Build Time — Strongly Recommended for WDAC/AppLocker)
 
-`tauri build` 시 내부 실행 파일(`noknok.exe`), NSIS 제거기(`uninstall.exe`), 최종 설치기(`*-setup.exe`, `*.msi`)까지 **모든 실행 바이너리를 빠짐없이 서명**하려면 `src-tauri/tauri.sign.conf.json` 파일을 작성해 `npx tauri build --config`로 빌드합니다. (Windows PowerShell 5.1에서는 인라인 JSON 문자열의 따옴표가 깨지므로 반드시 설정 파일 방식을 사용하고, 스크립트 절대 경로와 `"%1"` 이중 따옴표를 유지하세요.)
+To sign **every executable binary without exception** during `tauri build` — the inner executable (`noknok.exe`), the NSIS uninstaller (`uninstall.exe`), and the final installers (`*-setup.exe`, `*.msi`) — create `src-tauri/tauri.sign.conf.json` and build with `npx tauri build --config`. (Windows PowerShell 5.1 breaks the quotes of inline JSON strings, so always use the config file approach, and keep the absolute script path and the double-quoted `"%1"`.)
 
-1. `src-tauri/tauri.sign.conf.json` 작성 (경로는 실제 빌드 워크스페이스 절대 경로로 조정):
+1. Create `src-tauri/tauri.sign.conf.json` (adjust the path to the absolute path of your actual build workspace):
    ```json
    {
      "bundle": {
@@ -153,29 +154,29 @@ WebView2가 사전에 설치되어 있지 않은 오프라인 PC를 위해 설�
      }
    }
    ```
-2. 빌드 실행:
+2. Run the build:
    ```powershell
    npx tauri build --config src-tauri/tauri.sign.conf.json
    ```
 
-### 4.3 사후 일괄 서명 및 검증 모드
+### 4.3 Post-Build Batch Signing and Verification Mode
 
 > [!WARNING]
-> **WDAC / AppLocker 환경 주의**: 사후 일괄 서명 모드는 `target/release/bundle` 아래의 외부 설치기 패키지(`*-setup.exe`, `*.msi`)만 서명하며, 패키지 내부에 포함된 `noknok.exe` 및 NSIS `uninstall.exe`는 미서명 상태로 남습니다. WDAC(Windows Defender Application Control) 또는 AppLocker 정책이 적용된 기업 환경에서는 반드시 **4.2절 빌드 시점 `signCommand`**를 사용하여 내부 바이너리까지 전부 서명하세요.
+> **Caution for WDAC / AppLocker environments**: Post-build batch signing mode signs only the outer installer packages (`*-setup.exe`, `*.msi`) under `target/release/bundle`; the `noknok.exe` and NSIS `uninstall.exe` embedded in the packages remain unsigned. In corporate environments with WDAC (Windows Defender Application Control) or AppLocker policies, always use **the build-time `signCommand` in Section 4.2** so that all inner binaries are signed as well.
 
-`target/release/bundle`에서 `src-tauri/tauri.conf.json`의 **현재 `version`(`*_<version>_*`)에 해당하는 산출물만** 필터링해 일괄 서명하고 `signtool verify /pa /tw`로 검증합니다 (구버전 잔여 산출물은 자동 제외됩니다):
+Filters `target/release/bundle` to **only the artifacts matching the current `version` (`*_<version>_*`)** in `src-tauri/tauri.conf.json`, batch-signs them, and verifies them with `signtool verify /pa /tw` (leftover artifacts from older versions are excluded automatically):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1
 ```
 
-구버전까지 포함해 `bundle` 폴더 전체를 대상으로 실행해야 하는 경우에만 `-AllVersions` 스위치를 명시합니다:
+Specify the `-AllVersions` switch only when you need to target the entire `bundle` folder, including older versions:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -AllVersions
 ```
 
-이미 서명된 현재 버전 산출물의 Authenticode 체인과 RFC 3161 타임스탬프만 재검증하려면 `-VerifyOnly` 옵션을 사용합니다:
+To re-verify only the Authenticode chain and RFC 3161 timestamp of already-signed current-version artifacts, use the `-VerifyOnly` option:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -VerifyOnly
@@ -183,36 +184,36 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Ve
 
 ---
 
-## 5. 제거 시 데이터·레지스트리 정리 사양
+## 5. Data and Registry Cleanup on Uninstall
 
-### 5.1 NSIS 제거 (`src-tauri/installer-languages.nsh`)
-- 업데이트 모드(`$UpdateMode = 1`)가 아닌 일반 제거 시 `SetShellVarContext current`로 전환해 아래 항목을 정리한 뒤, 종료 전 반드시 **`SetShellVarContext all`**로 컨텍스트를 복원합니다:
-  - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`의 `Noknok` 자동 시작 값 삭제
-  - `%LOCALAPPDATA%\win.shrimpdev.noknok\{last,recovery,logs,EBWebView}` 및 레거시 `%LOCALAPPDATA%\Noknok\{last,recovery}` 재귀 삭제 후 빈 상위 폴더 제거
-  - `%APPDATA%\win.shrimpdev.noknok\`의 고아 임시 파일(`settings.tmp`, `settings.*.tmp`, `.noknok-*.json`) 삭제 (사용자 `settings.json` 보존)
-  - 사용자가 "앱 데이터 삭제"를 선택하거나 `/DELETEAPPDATA`를 전달한 경우 `settings.json`, `settings.json.bak` 및 설정 폴더까지 완전 삭제
+### 5.1 NSIS Uninstall (`src-tauri/installer-languages.nsh`)
+- On a regular uninstall (i.e. outside update mode, `$UpdateMode = 1`), the uninstaller switches to `SetShellVarContext current`, cleans up the items below, and always restores the context with **`SetShellVarContext all`** before exiting:
+  - Deletes the `Noknok` autostart value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+  - Recursively deletes `%LOCALAPPDATA%\win.shrimpdev.noknok\{last,recovery,logs,EBWebView}` and the legacy `%LOCALAPPDATA%\Noknok\{last,recovery}`, then removes empty parent folders
+  - Deletes orphaned temporary files (`settings.tmp`, `settings.*.tmp`, `.noknok-*.json`) in `%APPDATA%\win.shrimpdev.noknok\` (keeps the user's `settings.json`)
+  - If the user selects "Delete app data" or `/DELETEAPPDATA` is passed, also deletes `settings.json`, `settings.json.bak`, and the settings folder entirely
 
-### 5.2 MSI 제거 (`src-tauri/wix/cleanup.wxs` + `noknok.exe --uninstall-cleanup`)
-- 추가 WiX 확장(`WixUtilExtension`)이나 숨김 PowerShell/CMD 셸(LOLBin) 실행 없이 **100% 표준 WiX 3.14 Fragment** + **서명된 네이티브 `noknok.exe --uninstall-cleanup`**로 동작합니다 (ICE 경고·오류 0건, EDR 무경보).
-- `INSTALLDIR`의 무해한 `perMachine` `<Component Id="NoknokUninstallCleanup">` (`<CreateFolder />`)으로 WiX Fragment 링크를 보장하고, 실제 정리는 같은 Fragment 안의 `<CustomAction Id="NoknokUninstallCleanupAction" FileKey="Path" ExeCommand="--uninstall-cleanup" Execute="immediate" Impersonate="yes" Return="ignore" />`가 `RemoveFiles` 직전에 수행합니다.
-- 실행 조건은 `Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE`로 제한되어 **완전 제거 시에만** 실행되며, 최초 설치·메이저 업그레이드(`UPGRADINGPRODUCTCODE`)·복구(`msiexec /f`)에서는 실행되지 않습니다.
-- `noknok.exe --uninstall-cleanup`은 GUI·WebView·로거를 일절 초기화하지 않고 즉시 다음을 수행한 뒤 종료 코드 `0`으로 종료합니다:
-  1. `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Noknok` 자동 시작 레지스트리 값 삭제
-  2. `%LOCALAPPDATA%\win.shrimpdev.noknok\{last,recovery,logs,EBWebView}` (`last/<gen>/capture.mp4`, `recovery/<ts>/capture.mp4`, 중첩 WebView2 캐시 포함) 및 `%LOCALAPPDATA%\Noknok\{last,recovery}` 전체를 Rust 네이티브 `std::fs::remove_dir_all`로 완전 재귀 삭제 후 빈 상위 폴더 정리
-  3. `%APPDATA%\win.shrimpdev.noknok\`의 고아 임시 파일(`settings.tmp`, `settings.*.tmp`, `.noknok-*.json`) 삭제 (사용자 `settings.json` 보존)
-- **다중 사용자(`perMachine`) 오프보딩 참고**:
-  - `Impersonate="yes"`로 제거를 실행한 계정 컨텍스트에서 동작합니다. 공용 PC에서 `SYSTEM` 계정으로 무인 제거하는 경우 다른 로그인 사용자의 프로파일은 순회하지 않으므로, 완전한 다중 사용자 오프보딩이 필요하면 MDM 사후 정리 스크립트로 각 사용자 프로파일의 `%LOCALAPPDATA%\win.shrimpdev.noknok\{last,recovery,logs,EBWebView}` 및 사용자별 `Run\Noknok` 값을 함께 정리하세요.
+### 5.2 MSI Uninstall (`src-tauri/wix/cleanup.wxs` + `noknok.exe --uninstall-cleanup`)
+- Works with a **100% standard WiX 3.14 Fragment** + **signed native `noknok.exe --uninstall-cleanup`**, without additional WiX extensions (`WixUtilExtension`) or hidden PowerShell/CMD shell (LOLBin) execution (zero ICE warnings/errors, no EDR alerts).
+- A harmless `perMachine` `<Component Id="NoknokUninstallCleanup">` (`<CreateFolder />`) in `INSTALLDIR` guarantees that the WiX Fragment is linked, and the actual cleanup is performed just before `RemoveFiles` by `<CustomAction Id="NoknokUninstallCleanupAction" FileKey="Path" ExeCommand="--uninstall-cleanup" Execute="immediate" Impersonate="yes" Return="ignore" />` in the same Fragment.
+- The execution condition is restricted to `Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE`, so it runs **only on full uninstall** and does not run on initial install, major upgrade (`UPGRADINGPRODUCTCODE`), or repair (`msiexec /f`).
+- `noknok.exe --uninstall-cleanup` does not initialize the GUI, WebView, or logger at all; it immediately performs the following and exits with code `0`:
+  1. Deletes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Noknok` autostart registry value
+  2. Fully and recursively deletes `%LOCALAPPDATA%\win.shrimpdev.noknok\{last,recovery,logs,EBWebView}` (including `last/<gen>/capture.mp4`, `recovery/<ts>/capture.mp4`, and nested WebView2 caches) and all of `%LOCALAPPDATA%\Noknok\{last,recovery}` with native Rust `std::fs::remove_dir_all`, then cleans up empty parent folders
+  3. Deletes orphaned temporary files (`settings.tmp`, `settings.*.tmp`, `.noknok-*.json`) in `%APPDATA%\win.shrimpdev.noknok\` (keeps the user's `settings.json`)
+- **Note on multi-user (`perMachine`) offboarding**:
+  - With `Impersonate="yes"`, the action runs in the context of the account that performed the uninstall. When uninstalling silently as `SYSTEM` on a shared PC, other signed-in users' profiles are not traversed. If you need complete multi-user offboarding, use an MDM post-cleanup script to also clean up `%LOCALAPPDATA%\win.shrimpdev.noknok\{last,recovery,logs,EBWebView}` and the per-user `Run\Noknok` value in each user profile.
 
 ---
 
-## 6. DLP · 로깅 · 라이선스 보안 감사 체크리스트
+## 6. DLP, Logging, and License Security Audit Checklist
 
-| 감사 영역 | 점검 항목 | 구현 상태 및 확인 경로 |
+| Audit area | Check item | Implementation status and verification path |
 |---|---|---|
-| **네트워크 / 텔레메트리** | 외부 통신·업데이트 체크·분석 텔레메트리 Zero | 설치 시 `webviewInstallMode: skip`, 실행 시 `--disable-background-networking`, CSP `default-src 'self' ipc: http://ipc.localhost`, `on_navigation` 로컬 화이트리스트, UI 소스 내 외부 HTTP URL 0건 (`node scripts/check-ui.mjs` 검증) |
-| **화면 캡처 보안 (DLP)** | 녹화 컨트롤/HUD/프레임의 캡처 제외 | 모든 창에 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 적용 (미지원 환경 시 `WDA_MONITOR` 폴백, 실패 시 창 생성 중단) |
-| **민감 정보 비저장** | 대상 창 제목(문서명/브라우저 탭 등) 디스크 미기록 | `settings.json` 저장·로드 시 `Target::Window.title` 자동 공백화(스크러빙) |
-| **로그 위생 / 용량 제한** | 로그 인젝션 차단 및 디스크 포화 방지 | `%LOCALAPPDATA%\win.shrimpdev.noknok\logs\noknok.log` (+ `.1` 1세대 백업, 파일당 1 MB 상한 로테이션). 모든 제어 문자(`is_control()`), 유니코드 줄바꿈(`\u2028`, `\u2029`), Bidi 제어 문자(`\u202A`–`\u202E`, `\u2066`–`\u2069`)를 공백으로 정화하고 초기화 시 `.old` 백업 복원·정리 |
-| **단일 인스턴스 / 파일 핸들** | 중복 실행·종료 시 임시 파일 잠금 방지 | `tauri-plugin-single-instance` 적용, 종료 시 `last/` 임시 미디어 정리 및 `quit_after_save` 시 불필요한 WebView 에셋 로드(`allow_file`/`clip-ready`) 생략 |
-| **오픈소스 라이선스 고지** | 설치 디렉터리 내 라이선스 파일 포함 | `tauri.conf.json` `bundle.resources`를 통해 `$INSTDIR\LICENSE` 및 `$INSTDIR\THIRD_PARTY_LICENSES.txt` 자동 배포 (`bundle.licenseFile` 연동) |
-| **코드 서명 검증** | 모든 배포 `.exe` / `.msi`의 Authenticode + 타임스탬프 검증 | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -VerifyOnly` 실행 시 현재 버전 산출물 전원 `signtool verify /pa /tw` 통과 |
+| **Network / telemetry** | Zero external communication, update checks, or analytics telemetry | `webviewInstallMode: skip` at install time, `--disable-background-networking` at runtime, CSP `default-src 'self' ipc: http://ipc.localhost`, local `on_navigation` allowlist, zero external HTTP URLs in UI source (verified by `node scripts/check-ui.mjs`) |
+| **Screen capture security (DLP)** | Recording controls/HUD/frames excluded from capture | `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` applied to all windows (falls back to `WDA_MONITOR` where unsupported; window creation is aborted on failure) |
+| **No storage of sensitive information** | Target window titles (document names, browser tabs, etc.) never written to disk | `Target::Window.title` is automatically blanked (scrubbed) when `settings.json` is saved or loaded |
+| **Log hygiene / size limits** | Log injection prevention and disk exhaustion prevention | `%LOCALAPPDATA%\win.shrimpdev.noknok\logs\noknok.log` (+ one `.1` backup generation, rotation capped at 1 MB per file). All control characters (`is_control()`), Unicode line separators (`\u2028`, `\u2029`), and Bidi control characters (`\u202A`–`\u202E`, `\u2066`–`\u2069`) are sanitized to spaces; `.old` backups are restored and cleaned up at initialization |
+| **Single instance / file handles** | Prevents duplicate launches and temporary file locks on exit | `tauri-plugin-single-instance` applied; temporary media in `last/` cleaned up on exit; unnecessary WebView asset loading (`allow_file`/`clip-ready`) skipped on `quit_after_save` |
+| **Open-source license notices** | License files included in the install directory | `$INSTDIR\LICENSE` and `$INSTDIR\THIRD_PARTY_LICENSES.txt` deployed automatically via `bundle.resources` in `tauri.conf.json` (linked with `bundle.licenseFile`) |
+| **Code signing verification** | Authenticode + timestamp verification of every distributed `.exe` / `.msi` | Running `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -VerifyOnly` passes `signtool verify /pa /tw` for all current-version artifacts |

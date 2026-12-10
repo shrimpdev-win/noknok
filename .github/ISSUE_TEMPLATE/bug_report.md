@@ -9,7 +9,7 @@ labels: bug
 Describe what went wrong clearly and concisely.
 
 ## Environment
-- Noknok version: `0.1.2`
+- Noknok version: `0.1.3`
 - Windows version (e.g., Windows 11 24H2 x64):
 - Display setup (single / multi-monitor, DPI scale %):
 - Capture format (`GIF` / `WebP` / `MP4`) & audio toggles (`Mic` / `System audio`):

@@ -3,16 +3,37 @@
 <link rel="stylesheet" href="./shared/base.css"><link rel="stylesheet" href="./select.css"></head>
 <body>
 <main id="screen" data-i18n-aria="select.area" aria-label="녹화 범위 선택">
-  <div id="shade"></div><div id="box" hidden><span id="measure"></span></div><div id="previous-outline" hidden></div>
-  <nav id="tools" class="surface row" data-i18n-aria="select.tools" aria-label="선택 도구" hidden>
+  <div id="shade"></div>
+  <div id="box" hidden>
+    <span id="measure"><span class="m-size"></span><span class="m-title"></span></span>
+    <i class="corner nw" aria-hidden="true"></i><i class="corner ne" aria-hidden="true"></i><i class="corner sw" aria-hidden="true"></i><i class="corner se" aria-hidden="true"></i>
+    <div class="handle" data-h="nw"></div><div class="handle" data-h="n"></div><div class="handle" data-h="ne"></div><div class="handle" data-h="e"></div>
+    <div class="handle" data-h="se"></div><div class="handle" data-h="s"></div><div class="handle" data-h="sw"></div><div class="handle" data-h="w"></div>
+  </div>
+  <div id="previous-outline" hidden></div>
+  <nav id="tools" class="row" data-i18n-aria="select.tools" aria-label="선택 도구" hidden>
     <div class="segment" role="group" data-i18n-aria="select.format" aria-label="녹화 형식"><button data-format="gif">GIF</button><button data-format="webp">WebP</button><button data-format="mp4">MP4</button></div>
-    <button id="mic" data-i18n-title="pref.mic" title="마이크" data-i18n-aria="pref.mic" aria-label="마이크"><span data-icon="mic"></span><span class="meter" hidden><i></i></span></button>
-    <button id="system-audio" data-i18n-title="select.systemAudio" title="시스템 소리" data-i18n-aria="select.systemAudio" aria-label="시스템 소리"><span data-icon="speaker"></span></button>
-    <button id="monitor-full" data-i18n="select.fullscreen">이 모니터 전체</button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <button id="mic" class="icon-tool" data-i18n-title="pref.mic" title="마이크" data-i18n-aria="pref.mic" aria-label="마이크"><span data-icon="mic"></span><span class="meter" hidden><i></i></span></button>
+    <button id="system-audio" class="icon-tool" data-i18n-title="pref.systemAudio" title="시스템 소리" data-i18n-aria="pref.systemAudio" aria-label="시스템 소리"><span data-icon="speaker"></span></button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <button id="monitor-full"><span data-i18n="select.fullscreen">이 모니터 전체</span> <kbd>F</kbd></button>
     <button id="previous" hidden></button><button id="cancel"><span data-i18n="cancel">취소</span> <kbd>Esc</kbd></button>
   </nav>
+  <div id="adjust-bar" hidden>
+    <div class="segment ratio" role="group"><button type="button" data-ratio="free" data-i18n="select.ratioFree">자유</button><button type="button" data-ratio="16:9">16:9</button><button type="button" data-ratio="4:3">4:3</button><button type="button" data-ratio="1:1">1:1</button></div>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <button type="button" id="start-region"><i class="rec-dot" aria-hidden="true"></i><span data-i18n="select.start">녹화 시작</span> <kbd>Enter</kbd></button>
+    <button type="button" id="cancel-region"><span data-i18n="cancel">취소</span> <kbd>Esc</kbd></button>
+  </div>
   <p id="hint" data-i18n="select.hint">끌어서 영역 선택 · 클릭해서 창 선택</p>
-  <div id="countdown" role="status" aria-live="assertive" hidden><strong id="countdown-num">3</strong><span class="countdown-cancel"><span data-i18n="cancel">취소</span> <kbd>Esc</kbd></span></div>
+  <div id="countdown" role="status" aria-live="assertive" hidden>
+    <div class="cd-dial">
+      <svg class="cd-ring" viewBox="0 0 120 120" aria-hidden="true"><circle class="cd-track" cx="60" cy="60" r="54"></circle><circle class="cd-progress" id="cd-progress" cx="60" cy="60" r="54"></circle></svg>
+      <strong id="countdown-num">3</strong>
+    </div>
+    <span class="countdown-cancel"><span data-i18n="cancel">취소</span> <kbd>Esc</kbd></span>
+  </div>
   <div id="message" role="status" hidden><span></span><button id="without-mic" hidden data-i18n="withoutMic">마이크 없이 계속</button></div>
 </main>
 <script type="module" src="./select.js"></script>

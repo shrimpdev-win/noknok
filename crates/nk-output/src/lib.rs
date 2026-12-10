@@ -675,58 +675,79 @@ pub fn finalize_with_cancel(
                 transcode,
                 cancel,
             };
-            let high = std::cell::Cell::new(0.0f32);
-            let cb = |v: f32| {
-                if v > high.get() {
-                    high.set(v);
-                    progress(0.04 + 0.93 * v)
-                }
-            };
-            let encode_mp4 = |dest: &Path, opt: &mp4::Options<'_>| -> AppResult<u32> {
-                check_cancel(cancel)?;
-                let used = match mp4::encode(&raw, dest, opt, &cb, true) {
-                    Ok(rate) => rate,
-                    Err(e) => {
-                        if is_cancelled(cancel) {
-                            return Err(CANCELLED_ERROR.into());
-                        }
-                        log::warn!("Media Foundation hardware writer: {e}");
-                        match mp4::encode(&raw, dest, opt, &cb, false) {
-                            Ok(rate) => rate,
-                            Err(e) => {
-                                if is_cancelled(cancel) {
-                                    return Err(CANCELLED_ERROR.into());
+            let tracker = MonotonicProgress::new(0.04, progress);
+            let (pass1_range, pass2_range, aperture_range) =
+                mp4_progress_ranges(opts.target_bytes.is_some());
+            let encode_mp4_pass =
+                |dest: &Path, opt: &mp4::Options<'_>, range: (f32, f32)| -> AppResult<u32> {
+                    check_cancel(cancel)?;
+                    let cb = |v: f32| tracker.report_range(range.0, range.1, v);
+                    match mp4::encode(&raw, dest, opt, &cb, true) {
+                        Ok(rate) => Ok(rate),
+                        Err(e) => {
+                            if is_cancelled(cancel) {
+                                return Err(CANCELLED_ERROR.into());
+                            }
+                            log::warn!("Media Foundation hardware writer: {e}");
+                            match mp4::encode(&raw, dest, opt, &cb, false) {
+                                Ok(rate) => Ok(rate),
+                                Err(e) => {
+                                    if is_cancelled(cancel) {
+                                        return Err(CANCELLED_ERROR.into());
+                                    }
+                                    Err(failure(e))
                                 }
-                                return Err(failure(e));
                             }
                         }
                     }
                 };
-                check_cancel(cancel)?;
-                aperture::finish_with_cancel(dest, width, height, cancel)?;
-                Ok(used)
-            };
-            let used_bitrate = encode_mp4(&out, &opt)?;
+            let used_bitrate = encode_mp4_pass(&out, &opt, pass1_range)?;
+            let mut backup_out = None;
             if let Some(limit) = opts.target_bytes {
                 let actual = out.metadata().map_err(failure)?.len();
-                if actual > limit && (!opt.transcode || used_bitrate > 16_000) {
+                let clap_overhead = if !width.is_multiple_of(2)
+                    || !height.is_multiple_of(2)
+                    || width < 64
+                    || height < 64
+                {
+                    40
+                } else {
+                    0
+                };
+                if actual.saturating_add(clap_overhead) > limit
+                    && (!opt.transcode || used_bitrate > 16_000)
+                {
                     check_cancel(cancel)?;
                     let adjusted = ((u128::from(limit) * u128::from(limit) * 90)
-                        / (u128::from(actual) * 100))
+                        / (u128::from(actual.max(1)) * 100))
                         .max(1) as u64;
                     opt.transcode = true;
                     opt.rate = Some(adjusted.min(limit));
                     let retry_out = sibling(&opts.out_path, files::suffix(opts.format))?;
-                    match encode_mp4(&retry_out, &opt) {
+                    match encode_mp4_pass(&retry_out, &opt, pass2_range) {
                         Ok(_) => {
                             let retry_bytes = retry_out.metadata().map_err(failure)?.len();
                             if retry_bytes < actual {
-                                out = retry_out;
+                                backup_out = Some(std::mem::replace(&mut out, retry_out));
                             }
                         }
                         Err(e) if e == CANCELLED_ERROR => return Err(e),
                         Err(_) => {}
                     }
+                }
+            }
+            check_cancel(cancel)?;
+            let ap_cb = |v: f32| tracker.report_range(aperture_range.0, aperture_range.1, v);
+            if let Err(e) = aperture::finish_with_progress(&out, width, height, cancel, &ap_cb) {
+                if e != CANCELLED_ERROR {
+                    if let Some(first_pass) = backup_out {
+                        out = first_pass;
+                        aperture::finish_with_progress(&out, width, height, cancel, &ap_cb)?;
+                    } else {
+                        return Err(e);
+                    }
+                } else {
+                    return Err(e);
                 }
             }
         }
@@ -789,6 +810,41 @@ pub fn finalize_with_cancel(
         copied: false,
         has_audio: clip_has_audio(opts.format, raw.has_audio),
     })
+}
+
+struct MonotonicProgress<'a> {
+    high: std::cell::Cell<f32>,
+    cb: &'a dyn Fn(f32),
+}
+
+impl<'a> MonotonicProgress<'a> {
+    fn new(initial: f32, cb: &'a dyn Fn(f32)) -> Self {
+        Self {
+            high: std::cell::Cell::new(initial),
+            cb,
+        }
+    }
+
+    fn report(&self, value: f32) {
+        let clamped = value.clamp(0.0, 0.99);
+        if clamped > self.high.get() {
+            self.high.set(clamped);
+            (self.cb)(clamped);
+        }
+    }
+
+    fn report_range(&self, start: f32, end: f32, unit: f32) {
+        let scaled = start + (end - start) * unit.clamp(0.0, 1.0);
+        self.report(scaled);
+    }
+}
+
+fn mp4_progress_ranges(has_target: bool) -> ((f32, f32), (f32, f32), (f32, f32)) {
+    if has_target {
+        ((0.04, 0.55), (0.55, 0.92), (0.92, 0.99))
+    } else {
+        ((0.04, 0.90), (0.90, 0.90), (0.90, 0.99))
+    }
 }
 
 fn clip_has_audio(format: Format, raw_has_audio: bool) -> bool {
@@ -1215,6 +1271,56 @@ mod tests {
             .unwrap_err(),
             CANCELLED_ERROR
         );
+
+        let progress_called = std::cell::Cell::new(false);
+        for format in [Format::Gif, Format::Webp, Format::Mp4] {
+            let opts = FinalizeOpts {
+                format,
+                fps: 15,
+                target_bytes: None,
+                trim: None,
+                half_size: false,
+                out_path: Path::new("unused-out")
+                    .with_extension(files::suffix(format).trim_start_matches('.')),
+            };
+            assert_eq!(
+                finalize_with_cancel(&raw, &opts, &|_| progress_called.set(true), Some(&cancel))
+                    .unwrap_err(),
+                CANCELLED_ERROR
+            );
+        }
+        assert!(!progress_called.get());
+    }
+
+    #[test]
+    fn mp4_two_pass_and_aperture_progress_is_monotonic_without_stalling() {
+        let (p1, p2, ap) = mp4_progress_ranges(true);
+        let events = std::cell::RefCell::new(Vec::new());
+        let cb = |v: f32| events.borrow_mut().push(v);
+        let tracker = MonotonicProgress::new(0.04, &cb);
+
+        // Pass 1 reaches 0.55, including an HW->SW fallback that restarts at 0.0.
+        tracker.report_range(p1.0, p1.1, 0.5);
+        tracker.report_range(p1.0, p1.1, 0.1);
+        tracker.report_range(p1.0, p1.1, 1.0);
+        // Pass 2 continues advancing smoothly from 0.55..=0.92 instead of freezing.
+        let before_p2 = events.borrow().len();
+        tracker.report_range(p2.0, p2.1, 0.25);
+        tracker.report_range(p2.0, p2.1, 0.75);
+        tracker.report_range(p2.0, p2.1, 1.0);
+        assert_eq!(events.borrow().len() - before_p2, 3);
+        // Aperture copy finishes 0.92..=0.99.
+        let before_ap = events.borrow().len();
+        tracker.report_range(ap.0, ap.1, 0.5);
+        tracker.report_range(ap.0, ap.1, 1.0);
+        assert_eq!(events.borrow().len() - before_ap, 2);
+
+        let recorded = events.into_inner();
+        assert!(recorded.windows(2).all(|w| w[1] > w[0]), "{recorded:?}");
+        assert!((recorded.last().copied().unwrap() - 0.99).abs() < 1e-6);
+
+        let (sp1, _, sap) = mp4_progress_ranges(false);
+        assert!(sp1.1 > 0.8 && sp1.1 == sap.0 && sap.1 == 0.99);
     }
 
     #[test]

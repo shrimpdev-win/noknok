@@ -1,3 +1,27 @@
-#frame {position:fixed;inset:0;pointer-events:none;border:2px solid var(--rec);background:transparent}
-#frame[data-paused] {border-color:var(--muted);border-style:dashed}
-
+/* The frame window is the region plus a 2px band on each side and is excluded from capture,
+   so everything drawn here stays out of the recording.
+   Studio viewfinder: a quiet hairline around the edge, colour only on the four corner brackets. */
+html,body {width:100%;height:100%;overflow:hidden}
+#frame {
+  --f-color:var(--rec,#e03131);
+  position:fixed;inset:0;pointer-events:none;background:transparent;
+  /* Both hairlines live inside the 2px band: dark outer pixel, light inner pixel.
+     An outer 0 0 0 1px shadow would fall outside the window and be clipped. */
+  box-shadow:inset 0 0 0 1px rgb(0 0 0 / 35%),inset 0 0 0 2px rgb(255 255 255 / 35%);
+}
+/* 22px x 3px L-brackets with a soft glow in the signature colour. */
+.corner {
+  position:absolute;width:min(22px,35%);height:min(22px,35%);
+  border:0 solid var(--f-color);
+  filter:drop-shadow(0 0 1px rgb(0 0 0 / 55%)) drop-shadow(0 0 4px color-mix(in srgb,var(--f-color) 55%,transparent));
+  transition:border-color 220ms ease,filter 220ms ease;
+}
+.corner.nw {left:0;top:0;border-width:3px 0 0 3px}
+.corner.ne {right:0;top:0;border-width:3px 3px 0 0}
+.corner.sw {left:0;bottom:0;border-width:0 0 3px 3px}
+.corner.se {right:0;bottom:0;border-width:0 3px 3px 0}
+/* Paused: only the brackets turn amber; the hairline stays as is. */
+#frame[data-paused] {--f-color:var(--pause,#d97706)}
+@media (prefers-reduced-motion:reduce) {
+  .corner {transition:none}
+}
