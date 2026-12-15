@@ -6,7 +6,7 @@
   <a href="https://shrimpdev.win/en/programs/noknok/"><img alt="Download on shrimpdev.win" src="https://img.shields.io/badge/Download-shrimpdev.win-e5484d?style=flat"></a>
   <a href="https://github.com/shrimpdev-win/noknok/actions/workflows/check.yml"><img alt="Checks" src="https://github.com/shrimpdev-win/noknok/actions/workflows/check.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0-1f6feb"></a>
-  <a href="https://shrimpdev.win/en/programs/noknok/"><img alt="Version v0.1.3" src="https://img.shields.io/badge/Version-v0.1.3-15803d"></a>
+  <a href="https://shrimpdev.win/en/programs/noknok/"><img alt="Version v0.1.4" src="https://img.shields.io/badge/Version-v0.1.4-15803d"></a>
   <img alt="Zero FFmpeg · Native Windows" src="https://img.shields.io/badge/Engine-Zero%20FFmpeg%20%C2%B7%20Native-18181b">
   <img alt="Rust · Tauri 2 · WGC · WASAPI" src="https://img.shields.io/badge/Stack-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20WGC-43556c">
   <img alt="Windows 10 / 11 x64" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078d4">

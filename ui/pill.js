@@ -65,6 +65,11 @@ const pill=$('#pill');
 pill.addEventListener('click',e=>{
   if (panel==='menu' && !e.target.closest('button')) changePanel('');
 });
+pill.addEventListener('pointerdown',e=>{
+  if (e.button===0 && !e.target.closest('button, input, select, a')) {
+    clearEdgeTimers();
+  }
+},true);
 draggable(pill);
 function hasDockFocus() {
   return document.hasFocus() && Boolean(dock.querySelector(':focus-visible'));
@@ -217,6 +222,7 @@ function render() {
   const wantMeter=panel==='mini' && s.mic;
   $('#mini-meter').hidden=!wantMeter;
   syncMeter(wantMeter);
+  syncEdge();
 }
 function notice(message,code) {
   const formatted=code==='hotkey'?formatShortcutError(message):message;
@@ -290,22 +296,37 @@ $('#panel').addEventListener('pointerdown',e=>{
   if (wantsInputFocus() && !(panel==='result' && !inputFocused && e.target.closest('#copy, #preview, #folder, #trim, #convert, #recover, #discard'))) setInputFocus(true);
 },true);
 dock.addEventListener('pointerenter',()=>clearTimeout(timer));
-dock.addEventListener('focusin',()=>clearTimeout(timer));
+dock.addEventListener('focusin',()=>{
+  clearTimeout(timer);
+  clearEdgeTimers();
+  if (layer.dataset.edge==='folded') openEdge();
+});
 dock.addEventListener('pointerleave',scheduleFold);
-dock.addEventListener('focusout',()=>queueMicrotask(scheduleFold));
+dock.addEventListener('focusout',()=>queueMicrotask(()=>{scheduleFold();scheduleEdge();}));
 window.addEventListener('blur',()=>{
   dropdownOpen=false;
   customFocused=false;
   if (panel==='menu') { changePanel('',{focus:false}); return; }
   if(inputFocused)setInputFocus(false);
   scheduleFold();
+  scheduleEdge();
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseLive();});
 document.onkeydown=e=>{if(e.key==='Escape'){if(dropdownOpen)return;changePanel('');noticeCode='';$('#notice').hidden=true;}};
-const layer=$('#pill-layer');
+const layer=$('#pill-layer'), edgeHandle=$('#edge-handle');
 const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+let edgeTimer=null, edgePassthroughTimer=null, edgeRetryTimer=null, edgeRetryWake=null, edgeRetryTarget=null, edgeFoldAt=0;
+let edgeFoldedDesired=false, edgeFoldedConfirmed=false, edgeSyncRunning=false, edgeEventGen=0;
 let windowAnimation, windowExiting=false;
 let layoutWork=Promise.resolve();
+
+function clearEdgeTimers() {
+  clearTimeout(edgeTimer);
+  edgeTimer=null;
+  edgeFoldAt=0;
+  clearTimeout(edgePassthroughTimer);
+  edgePassthroughTimer=null;
+}
 
 function resizePill() {
   if (!state || windowDragging) return layoutWork;
@@ -323,6 +344,94 @@ function resizePill() {
   return layoutWork;
 }
 
+function syncEdgeFocus() {
+  const isEdge=state?.settings.hideMode==='edge';
+  const folded=isEdge && layer.dataset.edge==='folded';
+  edgeHandle.hidden=!isEdge;
+  edgeHandle.disabled=!folded;
+  edgeHandle.tabIndex=folded?0:-1;
+  dock.inert=folded;
+}
+
+function syncEdgePassthrough(folded,{force=false}={}) {
+  edgeFoldedDesired=Boolean(folded);
+  if (edgeSyncRunning) {
+    // Keep any active retry backoff timer for the same target; only wake early if target flipped.
+    if (edgeRetryWake && edgeFoldedDesired!==edgeRetryTarget) {
+      const wake=edgeRetryWake;
+      edgeRetryWake=null;
+      edgeRetryTarget=null;
+      clearTimeout(edgeRetryTimer);
+      edgeRetryTimer=null;
+      wake();
+    }
+    return;
+  }
+  if (!force && edgeFoldedConfirmed===edgeFoldedDesired) return;
+  edgeSyncRunning=true;
+  let mustRun=force, exhausted=false;
+  (async()=>{
+    let releaseRetries=0;
+    try {
+      while (mustRun || edgeFoldedConfirmed!==edgeFoldedDesired) {
+        mustRun=false;
+        const target=edgeFoldedDesired;
+        try {
+          const res=await invoke('pill_edge_folded',{folded:target});
+          const applied=typeof res==='object' && res!==null ? Boolean(res.folded) : Boolean(res);
+          if (typeof res==='object' && res!==null && Number.isFinite(res.gen) && res.gen>edgeEventGen) {
+            edgeEventGen=res.gen;
+          }
+          edgeFoldedConfirmed=applied;
+          releaseRetries=0;
+          if (target && !applied && edgeFoldedDesired) {
+            edgeFoldedDesired=false;
+            if (!windowExiting && state?.settings.hideMode==='edge' && layer.dataset.edge==='folded') {
+              layer.dataset.edge='open';
+              delete layer.dataset.peek;
+              syncEdgeFocus();
+              scheduleEdge(900,{force:true});
+            }
+            break;
+          }
+        } catch {
+          if (edgeFoldedDesired!==target) { releaseRetries=0; continue; }
+          if (!target && releaseRetries<3) {
+            releaseRetries++;
+            await new Promise(resolve=>{
+              edgeRetryWake=resolve;
+              edgeRetryTarget=target;
+              edgeRetryTimer=setTimeout(()=>{
+                edgeRetryTimer=null;
+                edgeRetryWake=null;
+                edgeRetryTarget=null;
+                resolve();
+              },200);
+            });
+            continue;
+          }
+          exhausted=true;
+          if (target) {
+            edgeFoldedDesired=false;
+            edgeFoldedConfirmed=false;
+            if (!windowExiting && state?.settings.hideMode==='edge' && layer.dataset.edge==='folded') {
+              layer.dataset.edge='open';
+              delete layer.dataset.peek;
+              syncEdgeFocus();
+            }
+          }
+          break;
+        }
+      }
+    } finally {
+      edgeSyncRunning=false;
+      if (!exhausted && edgeFoldedConfirmed!==edgeFoldedDesired) {
+        syncEdgePassthrough(edgeFoldedDesired);
+      }
+    }
+  })();
+}
+
 function animatePill(el,dir) {
   if (reducedMotion.matches) return null;
   const hidden={opacity:0,transform:'translate(8px,5px) scale(.96)'}, visible={opacity:1,transform:'none'};
@@ -330,14 +439,108 @@ function animatePill(el,dir) {
     {duration:180,easing:'cubic-bezier(.22,.65,.3,1)',fill:'both'});
 }
 
+function canFold() {
+  return state?.settings.hideMode==='edge' && state.phase==='idle' && !panel &&
+    $('#notice').hidden && !windowExiting && !windowDragging;
+}
+
+function scheduleEdge(delay=650,{force=false}={}) {
+  if (!canFold() || layer.dataset.edge!=='open' || dock.matches(':hover') || hasDockFocus()) {
+    clearTimeout(edgeTimer);
+    edgeTimer=null;
+    edgeFoldAt=0;
+    return;
+  }
+  const now=Date.now();
+  // Preserve an active grace deadline across unrelated state re-renders unless forced.
+  if (!force && edgeTimer && edgeFoldAt>now) return;
+  clearTimeout(edgeTimer);
+  edgeFoldAt=now+delay;
+  edgeTimer=setTimeout(()=>{
+    edgeTimer=null;
+    edgeFoldAt=0;
+    foldEdge();
+  },delay);
+}
+
+function foldEdge() {
+  if (!canFold() || layer.dataset.edge!=='open' || dock.matches(':hover') || hasDockFocus()) return;
+  delete layer.dataset.peek;
+  layer.dataset.edge='folded';
+  syncEdgeFocus();
+  clearTimeout(edgePassthroughTimer);
+  edgePassthroughTimer=setTimeout(()=>{
+    edgePassthroughTimer=null;
+    if (layer.dataset.edge==='folded' && canFold()) syncEdgePassthrough(true);
+  },reducedMotion.matches?0:240);
+}
+
+function openEdge(grace=1100,{fromNative=false}={}) {
+  clearEdgeTimers();
+  delete layer.dataset.peek;
+  if (layer.dataset.edge!=='open') layer.dataset.edge='open';
+  syncEdgeFocus();
+  if (fromNative) {
+    edgeFoldedDesired=false;
+    edgeFoldedConfirmed=false;
+  } else {
+    syncEdgePassthrough(false);
+  }
+  scheduleEdge(grace,{force:true});
+}
+
+function syncEdge() {
+  const mode=state.settings.hideMode;
+  layer.dataset.mode=mode;
+  if (mode!=='edge') {
+    clearEdgeTimers();
+    delete layer.dataset.peek;
+    layer.dataset.edge='open';
+    syncEdgeFocus();
+    syncEdgePassthrough(false);
+  } else if (!windowExiting) {
+    if (!layer.dataset.edge) layer.dataset.edge='open';
+    syncEdgeFocus();
+    if (!canFold()) openEdge();
+    else if (layer.dataset.edge==='open') scheduleEdge(650);
+  }
+}
+
 function windowMotion({dir}) {
   windowAnimation?.cancel();
   windowExiting=dir==='out';
+  clearEdgeTimers();
+  delete layer.dataset.peek;
+  // Native apply_motion/hide_pill_immediate always restores full region and hides edge catch.
+  edgeFoldedDesired=false;
+  edgeFoldedConfirmed=false;
+  if (windowExiting) {
+    layer.dataset.edge='open';
+    syncEdgeFocus();
+  } else if (state) {
+    if (state.settings.hideMode==='edge') openEdge(900,{fromNative:true});
+    else syncEdge();
+  }
   layer.style.opacity=windowExiting?'0':'';
   windowAnimation=animatePill(layer,dir);
 }
 
-new MutationObserver(()=>{if (state && $('#notice').hidden) maybeHideTray();}).observe($('#notice'),{attributes:true,attributeFilter:['hidden']});
+edgeHandle.onclick=()=>openEdge();
+// Catch pointer re-entry anywhere over the fixed window during the 240ms fold transition
+// (before the edge clip region activates), reversing the slide smoothly with zero jump.
+const reverseFoldingIfHovered=()=>{
+  if (layer.dataset.edge==='folded' && !edgeFoldedConfirmed && !windowExiting && state?.settings.hideMode==='edge') {
+    openEdge();
+  }
+};
+layer.addEventListener('pointerenter',reverseFoldingIfHovered);
+layer.addEventListener('pointermove',reverseFoldingIfHovered);
+dock.addEventListener('pointerenter',()=>{
+  clearEdgeTimers();
+  if (layer.dataset.edge==='folded') openEdge();
+});
+dock.addEventListener('pointerleave',()=>scheduleEdge(650,{force:true}));
+new MutationObserver(()=>{if (state) { syncEdge(); if ($('#notice').hidden) maybeHideTray(); }}).observe($('#notice'),{attributes:true,attributeFilter:['hidden']});
 new ResizeObserver(resizePill).observe(dock);
 let dprMedia=null;
 function watchDpr() {
@@ -360,12 +563,32 @@ await begin(s=>{
   if (enteringRecovery && s.phase==='idle') changePanel('recovery');
   resizePill();
   if (!previous && !windowExiting) windowMotion({dir:'in'});
+  if (previous && previous.settings.hideMode!==s.settings.hideMode && s.settings.hideMode==='edge') {
+    openEdge(900);
+  }
 },{
   'pill-motion':windowMotion,
+  'edge-peek':e=>{
+    if (!state || state.settings.hideMode!=='edge') return;
+    const gen=Number.isFinite(e?.gen)?e.gen:0;
+    if (e?.state==='open') {
+      if (gen>0 && gen<=edgeEventGen) return;
+      if (gen>0) edgeEventGen=gen;
+      openEdge(1100,{fromNative:true});
+    } else if (e?.state==='peek') {
+      if (gen>0 && gen<edgeEventGen) return;
+      if (gen>0) edgeEventGen=gen;
+      if (layer.dataset.edge==='folded') layer.dataset.peek='1';
+    } else if (e?.state==='idle') {
+      if (gen>0 && gen<edgeEventGen) return;
+      if (gen>0) edgeEventGen=gen;
+      delete layer.dataset.peek;
+    }
+  },
   'pill-drag':e=>{
     windowDragging=Boolean(e?.dragging);
-    if (windowDragging) clearTimeout(timer);
-    else { scheduleFold(); resizePill(); }
+    if (windowDragging) { clearEdgeTimers(); clearTimeout(timer); }
+    else { scheduleFold(); scheduleEdge(650,{force:true}); resizePill(); }
   },
   'clip-ready':next=>{setClip(next);copyPath='';mediaKey='';noticeCode='';$('#notice').hidden=true;if(state){if(state.settings.hideMode==='tray')trayAutoShown=true;state={...state,phase:'idle',lastClip:next};changePanel('result',{focus:false});}},
   countdown:e=>{countdownSeconds=Number.isFinite(e?.seconds) && e.seconds>0?Math.ceil(e.seconds):0;render();},

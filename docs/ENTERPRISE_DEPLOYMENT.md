@@ -31,15 +31,15 @@ Run with administrative privileges (SYSTEM or an elevated administrator).
 
 - **Silent install (with logging)**:
   ```cmd
-  msiexec /i "Noknok_0.1.3_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-install.log"
+  msiexec /i "Noknok_0.1.4_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-install.log"
   ```
 - **Silent install to a custom path**:
   ```cmd
-  msiexec /i "Noknok_0.1.3_x64_ko-KR.msi" INSTALLDIR="C:\Program Files\Noknok" /qn /norestart
+  msiexec /i "Noknok_0.1.4_x64_ko-KR.msi" INSTALLDIR="C:\Program Files\Noknok" /qn /norestart
   ```
 - **Silent uninstall (by MSI file)**:
   ```cmd
-  msiexec /x "Noknok_0.1.3_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-uninstall.log"
+  msiexec /x "Noknok_0.1.4_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-uninstall.log"
   ```
 - **Silent uninstall (by `ProductCode`)**:
   ```cmd
@@ -50,11 +50,11 @@ Run with administrative privileges (SYSTEM or an elevated administrator).
 
 - **Silent install**:
   ```cmd
-  "Noknok_0.1.3_x64-setup.exe" /S
+  "Noknok_0.1.4_x64-setup.exe" /S
   ```
 - **Silent install to a custom path** (`/D=` must be the last argument and must not be quoted):
   ```cmd
-  "Noknok_0.1.3_x64-setup.exe" /S /D=C:\Program Files\Noknok
+  "Noknok_0.1.4_x64-setup.exe" /S /D=C:\Program Files\Noknok
   ```
 - **Silent uninstall (removes temporary cache, recovery data, logs, and the `Run` autostart entry; keeps the user's `settings.json`)**:
   ```cmd

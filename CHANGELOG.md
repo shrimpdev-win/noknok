@@ -4,6 +4,18 @@ All notable changes to **Noknok** are documented in this file.
 
 Official Windows installers are distributed exclusively on **[shrimpdev.win](https://shrimpdev.win/en/programs/noknok/)**.
 
+## [0.1.4] - 2026-12-15
+
+### Added
+- **Redesigned Screen edge display mode (`Edge`)**: when idle, the floating pill glides smoothly off the right edge of the screen with an interruptible CSS transform slide and leaves a slim 8px translucent glass peek notch (expanding to 12px with a high-contrast vermilion indicator on hover/click), aligned 1:1 with the pill height. Uses native Win32 window-region clipping plus an ultra-lightweight edge catch strip so the transparent area stays 100% click-through with zero window-resize flicker or artifacting.
+
+### Changed
+- **Instant drag-to-record by default**: releasing a dragged region now starts recording immediately. Hold `Shift` while dragging to enter the handle-adjust step for fine-tuning. Updated selection overlay hints in all 4 languages (`ko`, `en`, `ja`, `zh`).
+
+### Fixed
+- **Remote desktop & virtual display rendering**: fixed cases where the Settings or Trim window could appear invisible or render black on remote/virtual monitors by restoring default WebView2 GPU/renderer isolation (removing `--in-process-gpu` and `--renderer-process-limit=1`), scoping `WDA_EXCLUDEFROMCAPTURE` strictly to recording `frame-*` and `hud-*` windows, hiding the pill cleanly with DWM flush before countdown-less direct captures start, and centering Settings and Trim windows on creation.
+- **Win32 resize artifact prevention**: added `SWP_NOCOPYBITS` to window placement so expanding right-anchored transparent overlays never blits stale pixels to the left edge.
+
 ## [0.1.3] - 2026-12-10
 
 ### Changed

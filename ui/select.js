@@ -391,10 +391,10 @@ screenEl.onpointerup=async e=>{
   const maxDist=Math.max(d.maxDist,Math.round(Math.abs(e.clientX-d.cx)*d.scale),Math.round(Math.abs(e.clientY-d.cy)*d.scale));
   setDrag(null);
   const min=minRegion(d.scale);
-  // A dragged region waits in adjust mode (Shift skips it); a plain click still records the window at once.
+  // Drag-and-release starts recording immediately (like Chalkak); hold Shift to fine-tune in adjust mode.
   if(r.w>=min && r.h>=min){
     adjust=r;invalidate();
-    if(e.shiftKey)confirmAdjust();
+    if(!e.shiftKey)confirmAdjust();
     return;
   }
   invalidate();

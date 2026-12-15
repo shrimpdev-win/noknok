@@ -499,23 +499,4 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
-
-    #[test]
-    fn legacy_edge_hide_mode_deserializes_safely_to_none_and_invalid_errors() {
-        let parsed: Settings =
-            serde_json::from_str(r#"{"hideMode":"edge","gifFps":24,"alwaysOnTop":false}"#)
-                .expect("legacy edge hideMode should deserialize");
-        assert_eq!(parsed.hide_mode, nk_types::HideMode::None);
-        assert_eq!(parsed.gif_fps, 24);
-        assert!(!parsed.always_on_top);
-
-        let none: nk_types::HideMode = serde_json::from_str("\"none\"").unwrap();
-        let tray: nk_types::HideMode = serde_json::from_str("\"tray\"").unwrap();
-        let edge: nk_types::HideMode = serde_json::from_str("\"edge\"").unwrap();
-        assert_eq!(none, nk_types::HideMode::None);
-        assert_eq!(tray, nk_types::HideMode::Tray);
-        assert_eq!(edge, nk_types::HideMode::None);
-        assert!(serde_json::from_str::<nk_types::HideMode>("\"invalid\"").is_err());
-        assert!(serde_json::from_str::<Settings>(r#"{"hideMode":"invalid"}"#).is_err());
-    }
 }

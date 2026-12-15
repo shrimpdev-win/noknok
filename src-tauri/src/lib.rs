@@ -419,6 +419,7 @@ pub fn run() {
             commands::open_trim,
             commands::pick_save_dir,
             commands::pill_layout,
+            commands::pill_edge_folded,
             commands::pill_input_focus,
             commands::pill_tray_hide,
             commands::hud_layout,

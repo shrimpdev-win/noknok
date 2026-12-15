@@ -69,7 +69,7 @@ pub enum Format {
     Mp4,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum HideMode {
     /// Floating pill bottom-right (default).
@@ -77,37 +77,8 @@ pub enum HideMode {
     None,
     /// No pill; tray icon only.
     Tray,
-}
-
-impl<'de> Deserialize<'de> for HideMode {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct HideModeVisitor;
-
-        impl serde::de::Visitor<'_> for HideModeVisitor {
-            type Value = HideMode;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a hide mode (\"none\" or \"tray\")")
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                match value {
-                    // Legacy "edge" settings safely fall back to floating pill (`None`).
-                    "none" | "edge" => Ok(HideMode::None),
-                    "tray" => Ok(HideMode::Tray),
-                    other => Err(E::unknown_variant(other, &["none", "tray"])),
-                }
-            }
-        }
-
-        deserializer.deserialize_str(HideModeVisitor)
-    }
+    /// Pill docked to a screen edge, 5px strip, slides out within 32px.
+    Edge,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,8 +338,6 @@ fn default_language() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::de::value::{Error as DeError, StrDeserializer};
-    use serde::de::IntoDeserializer;
 
     #[test]
     fn default_hotkeys_match_contract() {
@@ -377,17 +346,5 @@ mod tests {
         assert_eq!(keys.previous, "");
         assert_eq!(keys.fullscreen, "");
         assert_eq!(keys.pause, "Alt+Shift+P");
-    }
-
-    #[test]
-    fn hide_mode_deserialize_maps_legacy_edge_to_none_and_rejects_invalid() {
-        let parse = |s: &str| {
-            let de: StrDeserializer<'_, DeError> = s.into_deserializer();
-            HideMode::deserialize(de)
-        };
-        assert_eq!(parse("none"), Ok(HideMode::None));
-        assert_eq!(parse("tray"), Ok(HideMode::Tray));
-        assert_eq!(parse("edge"), Ok(HideMode::None));
-        assert!(parse("invalid").is_err());
     }
 }

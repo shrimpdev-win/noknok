@@ -1,6 +1,7 @@
 // Each row contains Korean, English, Japanese and Simplified Chinese, in that order.
 const messages = {
   "error.action": ["작업을 완료할 수 없음","Can’t complete the action","操作を完了できません","无法完成操作"],
+  "pill.show": ["녹화 바 펼치기","Show recording bar","録画バーを表示","展开录制栏"],
   "settings.title": ["녹녹 · 설정","Noknok · Settings","Noknok · 設定","Noknok · 设置"],
   "settings.heading": ["설정","Settings","設定","设置"],
   "settings.close": ["설정 닫기","Close settings","設定を閉じる","关闭设置"],
@@ -17,6 +18,7 @@ const messages = {
   "settings.hide": ["표시 방식","Display mode","表示方法","显示方式"],
   "settings.visible": ["항상 표시","Always visible","常に表示","始终显示"],
   "settings.tray": ["트레이만","Tray only","トレイのみ","仅托盘"],
+  "settings.edge": ["가장자리","Screen edge","画面の端","屏幕边缘"],
   "settings.theme": ["테마","Theme","テーマ","主题"],
   "settings.system": ["시스템","System","システム","跟随系统"],
   "settings.light": ["라이트","Light","ライト","浅色"],
@@ -127,7 +129,7 @@ const messages = {
   "key.undo": ["되돌리기","Undo","元に戻す","撤销"],
   "key.restored": ["기본 단축키로 복원됨","Restored default shortcuts","既定のショートカットに戻しました","已恢复默认快捷键"],
   "select.switchedFormat": ["소리 끔 · {format}로 변경됨","Audio off · switched to {format}","音声オフ · {format} に変更","已关闭声音 · 切换为 {format}"],
-  "select.adjustHint": ["모서리를 끌어 조정 · Enter 시작 · Shift+드래그 즉시 녹화","Drag handles to adjust · Enter to start · Shift+drag instant","角をドラッグして調整 · Enter 開始 · Shift+ドラッグ即録画","拖动边角调整 · Enter 开始 · Shift+拖动立即录制"],
+  "select.adjustHint": ["모서리를 끌어 조정 · Enter 시작 · 기본 드래그는 즉시 녹화","Drag handles to adjust · Enter to start · Normal drag starts immediately","角をドラッグして調整 · Enter 開始 · 通常ドラッグで即録画","拖动边角调整 · Enter 开始 · 普通拖动立即录制"],
   "select.start": ["녹화 시작","Start","録画開始","开始录制"],
   "select.audioForced": ["소리 켜짐 · MP4로 저장 (형식 선호는 유지)","Audio on · saves as MP4 (format preference kept)","音声オン · MP4 で保存（形式設定は維持）","声音开启 · 以 MP4 保存（保留格式偏好）"],
   "select.ratioFree": ["자유","Free","自由","自由"],

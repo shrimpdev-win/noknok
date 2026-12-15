@@ -2,9 +2,78 @@ body {overflow:hidden}
 /* Shadow must fit the window padding (12 side/top, 16 bottom): blur 10 - spread 2 = 8px sides, 4px top, 4+8 = 12px bottom. */
 :root {--shadow-tight:0 0 0 1px rgb(26 25 23 / 6%),0 1px 2px rgb(26 25 23 / 12%),0 4px 10px -2px rgb(26 25 23 / 16%)}
 :root[data-dark] {--shadow-tight:0 0 0 1px rgb(255 255 255 / 7%),0 1px 2px rgb(0 0 0 / 45%),0 4px 10px -2px rgb(0 0 0 / 42%)}
-#dock {position:fixed;bottom:0;right:0;display:flex;align-items:flex-end;flex-direction:column;gap:7px;padding:12px 12px 16px;width:max-content}
+#dock {
+  position:fixed;bottom:0;right:0;display:flex;align-items:flex-end;flex-direction:column;
+  gap:7px;padding:12px 12px 16px;width:max-content;
+  transform-origin:right center;
+  transform:translate3d(0,0,0);opacity:1;
+  will-change:transform,opacity;
+  transition:transform 300ms cubic-bezier(.16,1,.3,1),opacity 170ms ease-out;
+}
 #dock .surface,#dock #panel,#dock #notice {box-shadow:var(--shadow-tight)}
-#pill-layer {position:fixed;inset:0;transform-origin:bottom right}
+#pill-layer {position:fixed;inset:0;overflow:hidden;transform-origin:bottom right}
+#pill-layer:not([data-edge]) {visibility:hidden}
+#pill-layer[data-edge="folded"] #dock {
+  transform:translate3d(calc(100% + 4px),0,0);opacity:0;pointer-events:none;
+  transition:transform 220ms cubic-bezier(.4,0,.2,1),opacity 150ms ease-in 40ms;
+}
+/* Slim glass peek notch aligned 1:1 with #pill (bottom:16px, height:46px). */
+#edge-handle {
+  position:absolute;right:0;bottom:16px;width:8px;height:46px;min-width:0;min-height:0;
+  padding:0;margin:0;
+  background:var(--surface-glass);
+  -webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);
+  border:1px solid color-mix(in srgb,var(--line-strong) 55%,var(--line));border-right:0;
+  border-radius:999px 0 0 999px;
+  box-shadow:-2px 2px 10px -2px rgb(26 25 23 / 18%),inset 1px 0 0 rgb(255 255 255 / 50%);
+  transform:translate3d(100%,0,0);opacity:0;pointer-events:none;
+  will-change:transform,opacity,width;
+  transition:
+    transform 130ms cubic-bezier(.4,0,1,1),
+    opacity 110ms ease-out,
+    width 90ms cubic-bezier(.16,1,.3,1),
+    background-color 90ms ease,
+    border-color 90ms ease,
+    box-shadow 90ms ease;
+}
+:root[data-dark] #edge-handle {
+  border-color:color-mix(in srgb,var(--line-strong) 48%,var(--line));
+  box-shadow:-2px 2px 14px -2px rgb(0 0 0 / 50%),inset 1px 0 0 rgb(255 255 255 / 14%);
+}
+/* WCAG 1.4.11 >= 3:1 center indicator against surface in both themes (#736c62 light, #a39c91 dark). */
+#edge-handle::before {
+  content:"";width:2.5px;height:18px;border-radius:999px;
+  background:#736c62;
+  transition:height 90ms cubic-bezier(.16,1,.3,1),background-color 90ms ease,box-shadow 90ms ease;
+}
+:root[data-dark] #edge-handle::before {background:#a39c91}
+#pill-layer[data-edge="folded"] #edge-handle {
+  transform:translate3d(0,0,0);opacity:1;pointer-events:auto;
+  transition:
+    transform 150ms cubic-bezier(.16,1,.3,1) 80ms,
+    opacity 130ms ease-out 80ms,
+    width 90ms cubic-bezier(.16,1,.3,1),
+    background-color 90ms ease,
+    border-color 90ms ease,
+    box-shadow 90ms ease;
+}
+#pill-layer[data-edge="folded"] #edge-handle:hover,
+#pill-layer[data-edge="folded"][data-peek="1"] #edge-handle {
+  width:12px;
+  background:var(--surface);
+  border-color:color-mix(in srgb,var(--rec-cta,#c92a2a) 48%,var(--line));
+}
+#pill-layer[data-edge="folded"] #edge-handle:hover::before,
+#pill-layer[data-edge="folded"][data-peek="1"] #edge-handle::before {
+  height:24px;
+  background:var(--rec-cta,#c92a2a);
+  box-shadow:0 0 6px color-mix(in srgb,var(--rec-cta,#c92a2a) 32%,transparent);
+}
+:root[data-dark] #pill-layer[data-edge="folded"] #edge-handle:hover::before,
+:root[data-dark] #pill-layer[data-edge="folded"][data-peek="1"] #edge-handle::before {
+  background:#ff5c52;
+  box-shadow:0 0 6px rgb(255 92 82 / 26%);
+}
 
 /* Concentric glass capsule: outer radius = pill, every inner control = pill. */
 #pill {min-height:46px;padding:5px;border-radius:var(--r-pill);gap:2px;background:var(--surface-glass);backdrop-filter:blur(14px) saturate(1.2)}
@@ -21,10 +90,17 @@ body {overflow:hidden}
 #record:hover {background:var(--rec-cta-hover,#b42318)}
 #record .dot {background:#fff}
 
-.grip {align-self:stretch;width:12px;cursor:move;display:inline-flex;align-items:center;justify-content:center;flex:none;--grip-dot:var(--line-strong)}
-.grip:hover {--grip-dot:var(--ink)}
-/* 2x3 dot grip */
-.grip::before {content:"";width:8px;height:12px;background:radial-gradient(circle,var(--grip-dot) 1.3px,transparent 1.7px) 0 0/4px 4px}
+.grip {
+  align-self:stretch;width:10px;cursor:move;display:inline-flex;align-items:center;justify-content:center;
+  flex:none;opacity:.42;transition:opacity var(--dur-fast) ease;
+}
+.grip:hover {opacity:.92}
+/* 2x3 micro dot grip */
+.grip::before {content:"";width:6px;height:12px;background:radial-gradient(circle,var(--muted) 1.15px,transparent 1.55px) 0 0/3.5px 4px}
+/* Edge mode only moves vertically along the screen border: ultra-slim 1x3 vertical indicator */
+#pill-layer[data-mode="edge"] .grip {width:8px;cursor:ns-resize;opacity:.48}
+#pill-layer[data-mode="edge"] .grip:hover {opacity:.95}
+#pill-layer[data-mode="edge"] .grip::before {width:3px;height:12px;background:radial-gradient(circle,var(--muted) 1.15px,transparent 1.55px) 0 0/3px 4px}
 
 #phase {padding:0 12px 0 6px}
 #phase[data-saving] {padding-right:0}
@@ -79,5 +155,9 @@ body {overflow:hidden}
 .icon-btn {padding:4px}
 
 @media (prefers-reduced-motion:reduce) {
+  #dock,#pill-layer[data-edge="folded"] #dock,
+  #edge-handle,#pill-layer[data-edge="folded"] #edge-handle,#edge-handle::before {
+    transition:none !important;transition-delay:0s !important;
+  }
   #panel:not([hidden]),#phase .dot {animation:none}
 }

@@ -229,6 +229,13 @@ fn begin(app: &AppHandle) -> AppResult<()> {
         )
     };
     windows::hide_selection(app);
+    let pill_was_visible = match windows::hide_pill_immediate(app) {
+        Ok(was) => was,
+        Err(e) => {
+            state::set_idle(app);
+            return Err(e);
+        }
+    };
     native::restore_focus(fg);
     let fmt = state::format(&settings);
     let hint = settings.excluded_hint_count < 3 && native::capture_exclusion_supported();
@@ -325,7 +332,7 @@ fn begin(app: &AppHandle) -> AppResult<()> {
         Ok(())
     })();
     if result.is_err() {
-        state::set_idle(app)
+        state::set_idle_show_pill(app, pill_was_visible)
     }
     result
 }

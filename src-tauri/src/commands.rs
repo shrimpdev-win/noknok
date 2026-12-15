@@ -180,7 +180,13 @@ fn update_window_titles(app: &AppHandle, language: &str) {
     }
 }
 
-fn rollback_settings(app: &AppHandle, old: &Settings, new: &Settings, hotkeys_patched: bool) {
+fn rollback_settings(
+    app: &AppHandle,
+    old: &Settings,
+    new: &Settings,
+    hotkeys_patched: bool,
+    edge_applied: bool,
+) {
     if old.autostart != new.autostart {
         let _ = settings_store::autostart(old.autostart);
     }
@@ -205,6 +211,9 @@ fn rollback_settings(app: &AppHandle, old: &Settings, new: &Settings, hotkeys_pa
     }
     if old.always_on_top != new.always_on_top {
         let _ = windows::set_pill_always_on_top(app, old.always_on_top);
+    }
+    if edge_applied {
+        let _ = windows::edge_mode(app, old.hide_mode == HideMode::Edge);
     }
     if old.hide_mode != new.hide_mode {
         let _ = windows::pill_visibility(app);
@@ -266,19 +275,26 @@ fn update(app: &AppHandle, patch: Value, allow_save_dir_path: bool) -> AppResult
     }
     if hotkeys_patched {
         if let Err(e) = hotkeys::register(app, &new.hotkeys) {
-            rollback_settings(app, &old, &new, true);
+            rollback_settings(app, &old, &new, true, false);
             return Err(e);
         }
     }
     if old.always_on_top != new.always_on_top {
         if let Err(e) = windows::set_pill_always_on_top(app, new.always_on_top) {
-            rollback_settings(app, &old, &new, hotkeys_patched);
+            rollback_settings(app, &old, &new, hotkeys_patched, false);
             return Err(e);
         }
     }
     if old.hide_mode != new.hide_mode {
+        let touches_edge = old.hide_mode == HideMode::Edge || new.hide_mode == HideMode::Edge;
+        if touches_edge {
+            if let Err(e) = windows::edge_mode(app, new.hide_mode == HideMode::Edge) {
+                rollback_settings(app, &old, &new, hotkeys_patched, false);
+                return Err(e);
+            }
+        }
         if let Err(e) = windows::pill_visibility(app) {
-            rollback_settings(app, &old, &new, hotkeys_patched);
+            rollback_settings(app, &old, &new, hotkeys_patched, touches_edge);
             return Err(e);
         }
     }
@@ -327,6 +343,13 @@ pub async fn mic_meter(app: AppHandle, window: tauri::WebviewWindow, on: bool) -
 pub async fn pill_layout(app: AppHandle, width: f64, height: f64) -> AppResult<()> {
     blocking(language(&app), move || {
         action(&app, "other", |a| windows::layout(a, width, height))
+    })
+    .await
+}
+#[tauri::command]
+pub async fn pill_edge_folded(app: AppHandle, folded: bool) -> AppResult<Value> {
+    blocking(language(&app), move || {
+        action(&app, "other", |a| windows::set_edge_folded(a, folded))
     })
     .await
 }

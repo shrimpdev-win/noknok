@@ -1931,6 +1931,22 @@ mod tests {
         assert_eq!(attempts, 3);
         assert_eq!(sleeps, vec![Duration::from_millis(20); 2]);
 
+        let mut exhausted_attempts = 0usize;
+        let mut exhausted_sleeps = Vec::new();
+        remove_with_retry_using(
+            Path::new("permanently-locked.mp4"),
+            "file",
+            |_| {
+                exhausted_attempts += 1;
+                Err(io::Error::from_raw_os_error(32))
+            },
+            |d| exhausted_sleeps.push(d),
+        );
+        assert_eq!(exhausted_attempts, 4);
+        assert_eq!(exhausted_sleeps, vec![Duration::from_millis(20); 3]);
+
+        // Deterministic real OS sharing-lock retry: release the handle only after observing
+        // the first actual sharing violation and wait for confirmation before retrying.
         let root = tempfile::tempdir().unwrap();
         let base = root.path().join("recovery");
         let rec_dir = base.join("20261209-120000");
@@ -1942,13 +1958,38 @@ mod tests {
             .share_mode(0)
             .open(&capture)
             .unwrap();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (released_tx, released_rx) = std::sync::mpsc::channel::<()>();
         let releaser = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(15));
+            let received = release_rx.recv_timeout(Duration::from_secs(2)).is_ok();
             drop(lock);
+            let _ = released_tx.send(());
+            received
         });
-        remove_recovery_in(&base, &capture);
-        releaser.join().unwrap();
+        let mut real_attempts = 0usize;
+        let mut first_os_err = None;
+        remove_with_retry_using(
+            &capture,
+            "file",
+            |p| {
+                real_attempts += 1;
+                let res = fs::remove_file(p);
+                if real_attempts == 1 {
+                    first_os_err = res.as_ref().err().and_then(|e| e.raw_os_error());
+                }
+                res
+            },
+            |_| {
+                let _ = release_tx.send(());
+                let _ = released_rx.recv_timeout(Duration::from_secs(2));
+            },
+        );
+        drop(release_tx);
+        assert!(releaser.join().unwrap());
+        assert_eq!(first_os_err, Some(32));
+        assert_eq!(real_attempts, 2);
         assert!(!capture.exists());
+        remove_recovery_in(&base, &capture);
         assert!(!rec_dir.exists());
     }
 
