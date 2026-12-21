@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Noknok Setup</title>
+  <link rel="icon" href="app-mark.png">
+  <link rel="stylesheet" href="wizard.css">
+  <script defer src="wizard.js"></script>
+</head>
+<body data-mood="ready" data-screen="start">
+  <section id="stage" data-drag aria-label="Noknok Studio Aperture Stage">
+    <div id="heroParallax" class="hero-backdrop" aria-hidden="true">
+      <img class="hero-img hero-dark" src="hero-dark.webp" width="840" height="396" alt="">
+      <img class="hero-img hero-light" src="hero-light.webp" width="840" height="396" alt="">
+    </div>
+    <div class="hero-scrim" aria-hidden="true"></div>
+
+    <header data-drag>
+      <div id="languages" role="group" aria-label="Language">
+        <button type="button" lang="en" aria-label="English" aria-pressed="true">EN</button>
+        <button type="button" lang="ko" aria-label="한국어" aria-pressed="false">한</button>
+        <button type="button" lang="ja" aria-label="日本語" aria-pressed="false">日</button>
+        <button type="button" lang="zh" aria-label="简体中文" aria-pressed="false">中</button>
+      </div>
+      <button type="button" id="close" class="glass icon-circle" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+
+    <div class="hero-focal" aria-hidden="true">
+      <svg id="apertureSvg" viewBox="0 0 420 124" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <linearGradient id="vermilionGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#E5483B" stop-opacity="0.35"/>
+            <stop offset="55%" stop-color="#E5483B" stop-opacity="0.88"/>
+            <stop offset="100%" stop-color="#F25F4C" stop-opacity="0.98"/>
+          </linearGradient>
+          <linearGradient id="studioGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#22C55E" stop-opacity="0.96"/>
+            <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.86"/>
+            <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.35"/>
+          </linearGradient>
+          <linearGradient id="errBarGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#E5483B" stop-opacity="0.4"/>
+            <stop offset="50%" stop-color="#F25F4C" stop-opacity="0.9"/>
+            <stop offset="100%" stop-color="#E5483B" stop-opacity="0.4"/>
+          </linearGradient>
+        </defs>
+
+        <g class="aperture-rings">
+          <circle class="pulse-ring r1" cx="210" cy="62" r="60"/>
+          <circle class="pulse-ring r2" cx="210" cy="62" r="76"/>
+          <circle class="reticle-ring" cx="210" cy="62" r="47"/>
+        </g>
+
+        <g class="vf-brackets">
+          <path d="M136 28V18h14"/>
+          <path d="M284 28V18h-14"/>
+          <path d="M136 96v10h14"/>
+          <path d="M284 96v10h-14"/>
+        </g>
+
+        <g class="fps-bars fps-left">
+          <rect class="bar b1" x="54" y="57" width="3" height="10" rx="1.5"/>
+          <rect class="bar b2" x="66" y="54" width="3" height="16" rx="1.5"/>
+          <rect class="bar b3" x="78" y="51" width="3" height="22" rx="1.5"/>
+          <rect class="bar b4" x="90" y="49" width="3" height="26" rx="1.5"/>
+          <rect class="bar b5" x="102" y="53" width="3" height="18" rx="1.5"/>
+        </g>
+
+        <g class="fps-bars fps-right">
+          <rect class="bar b5" x="318" y="53" width="3" height="18" rx="1.5"/>
+          <rect class="bar b4" x="330" y="49" width="3" height="26" rx="1.5"/>
+          <rect class="bar b3" x="342" y="51" width="3" height="22" rx="1.5"/>
+          <rect class="bar b2" x="354" y="54" width="3" height="16" rx="1.5"/>
+          <rect class="bar b1" x="366" y="57" width="3" height="10" rx="1.5"/>
+        </g>
+      </svg>
+
+      <div class="mark-halo">
+        <div class="mark-frame">
+          <img src="app-mark.png" width="64" height="64" alt="">
+        </div>
+      </div>
+    </div>
+
+    <div class="hero-hud" data-drag>
+      <span id="hudStatus" class="hud-chip glass">
+        <span class="hud-dot" aria-hidden="true"></span>
+        <span id="hudStatusText">REC READY</span>
+      </span>
+      <div class="hud-right">
+        <span class="hud-chip glass hud-specs" data-i18n="hudSpecs">100% LOCAL · GIF · WEBP · MP4</span>
+        <button type="button" id="motion" class="glass icon-circle-sm" aria-label="Pause stage animation">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path class="pause-glyph" d="M8 6v12m8-12v12"/>
+            <path class="play-glyph" d="M7 5l11 7-11 7Z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <main hidden>
+    <section id="start" class="panel" aria-labelledby="appName">
+      <div class="head-block">
+        <div class="nameplate">
+          <h1 id="appName">Noknok</h1>
+          <span id="version" class="ver-pill" dir="ltr">v0.2.0</span>
+        </div>
+        <p class="subtitle" data-i18n="subtitle"></p>
+        <div id="upgradeBanner" class="upgrade-banner" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 9.5C8 19.3 5 15.5 5 11V6l7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span data-i18n="upgradeKeep"></span>
+        </div>
+      </div>
+
+      <div class="choices">
+        <button type="button" id="autostart" class="option-card" role="switch" aria-checked="false">
+          <span class="opt-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 3v9m4.95-5.95a8 8 0 1 1-9.9 0"/></svg>
+          </span>
+          <span class="opt-label" data-i18n="autostart"></span>
+          <span class="switch-track" aria-hidden="true"></span>
+        </button>
+
+        <button type="button" id="desktop" class="option-card" role="switch" aria-checked="false">
+          <span class="opt-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v3m-4 0h8"/></svg>
+          </span>
+          <span class="opt-label" data-i18n="desktop"></span>
+          <span class="switch-track" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <div class="location-wrap">
+        <div id="location" class="path-row">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18V6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"/></svg>
+          <input id="path" dir="ltr" readonly spellcheck="false" value="C:\Program Files\Noknok">
+          <button type="button" id="browse" class="path-browse" data-i18n="browse"></button>
+        </div>
+        <p id="pathHint" class="path-hint" role="alert" hidden></p>
+      </div>
+
+      <div class="cta-block">
+        <button type="button" class="primary" id="install">
+          <span id="installLabel"></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+        </button>
+        <button type="button" class="quiet" id="licenseButton" data-i18n="notices"></button>
+      </div>
+    </section>
+
+    <section id="progress" class="panel center" hidden>
+      <p class="kicker" id="step"></p>
+      <h1 id="stageTitle" tabindex="-1" role="status" aria-live="polite"></h1>
+      <div id="bar" role="progressbar" aria-labelledby="stageTitle" aria-valuemin="0" aria-valuemax="3" aria-valuenow="1">
+        <span></span><span></span><span></span>
+      </div>
+      <div class="steps" aria-hidden="true">
+        <span data-i18n="check"></span>
+        <span data-i18n="setup"></span>
+        <span data-i18n="finish"></span>
+      </div>
+    </section>
+
+    <section id="done" class="panel center" hidden aria-labelledby="finishTitle">
+      <span class="seal ok-seal" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></svg>
+      </span>
+      <h1 id="finishTitle"></h1>
+      <p id="finishBody"></p>
+      <div class="cta-block full">
+        <button type="button" id="launch" class="primary" data-i18n="launch"></button>
+        <button type="button" class="quiet" id="exit" data-i18n="close"></button>
+      </div>
+    </section>
+
+    <section id="error" class="panel center" hidden aria-labelledby="errorTitle">
+      <span class="seal err-seal" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 7v7m0 3.6v.4"/></svg>
+      </span>
+      <h1 id="errorTitle" data-i18n="errorTitle"></h1>
+      <p id="reason" role="alert"></p>
+      <div class="cta-block full">
+        <button type="button" id="retry" class="primary"></button>
+        <button type="button" class="quiet" id="cancel" data-i18n="close"></button>
+      </div>
+    </section>
+
+    <section id="license" class="panel" hidden aria-labelledby="legalTitle">
+      <div class="license-head">
+        <h1 id="legalTitle" data-i18n="licenseHeading"></h1>
+        <span class="ver-pill" dir="ltr">GPL-3.0-only</span>
+      </div>
+      <pre id="terms" tabindex="0" aria-labelledby="legalTitle"></pre>
+      <button type="button" class="primary" id="back" data-i18n="back"></button>
+    </section>
+  </main>
+</body>
+</html>

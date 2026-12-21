@@ -45,7 +45,7 @@ use windows::{
     },
 };
 
-use crate::{bad, required};
+use crate::{bad, capture_changed, required};
 
 pub(crate) const BGRA: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 pub(crate) const RGBA16F: DirectXPixelFormat = DirectXPixelFormat::R16G16B16A16Float;
@@ -250,49 +250,26 @@ fn utf16_cstr(slice: &[u16]) -> String {
     String::from_utf16_lossy(&slice[..end])
 }
 
-fn parse_monitor_fallback_index(monitor_id: &str) -> Option<usize> {
-    monitor_id.strip_prefix("monitor-")?.parse().ok()
-}
-
-fn monitor_matches(query_id: &str, device_name: &str, enum_index: usize) -> bool {
-    if !device_name.is_empty() && device_name.eq_ignore_ascii_case(query_id) {
-        return true;
-    }
-    device_name.is_empty() && parse_monitor_fallback_index(query_id) == Some(enum_index)
+fn monitor_matches(query_id: &str, device_name: &str) -> bool {
+    // Enumeration order can change between selection and capture (including TDR).
+    !device_name.is_empty() && device_name.eq_ignore_ascii_case(query_id)
 }
 
 struct MonitorLookup<'a> {
     name: &'a str,
-    index: usize,
-    found: Option<(HMONITOR, RECT)>,
-    index_fallback: Option<(HMONITOR, RECT)>,
+    found: Option<(HMONITOR, RECT, String)>,
 }
 
-unsafe extern "system" fn match_monitor(
-    mon: HMONITOR,
-    _: HDC,
-    rect: *mut RECT,
-    data: LPARAM,
-) -> BOOL {
+unsafe extern "system" fn match_monitor(mon: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
     let query = &mut *(data.0 as *mut MonitorLookup);
-    let current_index = query.index;
-    query.index += 1;
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
     if GetMonitorInfoW(mon, &mut info.monitorInfo).as_bool() {
         let device_name = utf16_cstr(&info.szDevice);
-        if monitor_matches(query.name, &device_name, current_index) {
-            query.found = Some((mon, info.monitorInfo.rcMonitor));
+        if monitor_matches(query.name, &device_name) {
+            query.found = Some((mon, info.monitorInfo.rcMonitor, device_name));
             return false.into();
         }
-        if query.index_fallback.is_none()
-            && parse_monitor_fallback_index(query.name) == Some(current_index)
-        {
-            query.index_fallback = Some((mon, info.monitorInfo.rcMonitor));
-        }
-    } else if parse_monitor_fallback_index(query.name) == Some(current_index) && !rect.is_null() {
-        query.found = Some((mon, *rect));
-        return false.into();
     }
     true.into()
 }
@@ -397,6 +374,71 @@ pub(crate) fn region_offset(rect: Rect, mon: RECT) -> Result<(u32, u32)> {
     Ok((x as u32, y as u32))
 }
 
+fn monitor_geometry(rect: Rect, bounds: RECT, whole: bool) -> Result<(SizeInt32, (u32, u32))> {
+    let width = bounds.right.checked_sub(bounds.left);
+    let height = bounds.bottom.checked_sub(bounds.top);
+    let size = match (width, height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => SizeInt32 {
+            Width: w,
+            Height: h,
+        },
+        _ => return Err(bad("화면 구성이 바뀌어 다시 선택해 주세요")),
+    };
+    if whole
+        && (rect.x, rect.y, rect.w, rect.h)
+            != (
+                bounds.left,
+                bounds.top,
+                size.Width as u32,
+                size.Height as u32,
+            )
+    {
+        return Err(bad("화면 구성이 바뀌어 다시 선택해 주세요"));
+    }
+    Ok((size, region_offset(rect, bounds)?))
+}
+
+// A monitor handle can change during TDR. Pin the device and both coordinate
+// spaces instead. Window capture keeps its original output size but may move.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum StreamGeometry {
+    Window((u32, u32)),
+    Monitor {
+        device_name: String,
+        monitor_rect: RECT,
+        crop_origin: (u32, u32),
+        size: (u32, u32),
+    },
+}
+
+impl StreamGeometry {
+    fn monitor(
+        device_name: String,
+        bounds: RECT,
+        rect: Rect,
+        whole: bool,
+        original: Option<&Self>,
+    ) -> Result<Self> {
+        let (_, crop_origin) = monitor_geometry(rect, bounds, whole).map_err(|e| {
+            if original.is_some() {
+                capture_changed()
+            } else {
+                e
+            }
+        })?;
+        let current = Self::Monitor {
+            device_name: device_name.to_ascii_uppercase(),
+            monitor_rect: bounds,
+            crop_origin,
+            size: (rect.w, rect.h),
+        };
+        if original.is_some_and(|expected| expected != &current) {
+            return Err(capture_changed());
+        }
+        Ok(current)
+    }
+}
+
 pub(crate) fn texture(
     dev: &ID3D11Device,
     w: u32,
@@ -489,6 +531,63 @@ pub(crate) fn clamp_region_blit(
     let ch = target.1.min(avail_h);
     let clamped = offset.0 > src.0 || offset.1 > src.1 || cw < target.0 || ch < target.1;
     ((sx, sy, cw, ch), clamped)
+}
+
+// Monitor coordinates stay fixed for the lifetime of a stream. Window captures
+// have a separate resize path and may legitimately change their content size.
+struct MonitorFrames {
+    expected: SizeInt32,
+    received: bool,
+    retry_since: Option<Instant>,
+}
+
+impl MonitorFrames {
+    fn new(
+        expected: SizeInt32,
+        item: SizeInt32,
+        offset: (u32, u32),
+        target: (u32, u32),
+    ) -> Result<Self> {
+        if item != expected
+            || item.Width <= 0
+            || item.Height <= 0
+            || target.0 == 0
+            || target.1 == 0
+            || clamp_region_blit(offset, target, (item.Width as u32, item.Height as u32)).1
+        {
+            return Err(capture_changed());
+        }
+        Ok(Self {
+            expected,
+            received: false,
+            retry_since: None,
+        })
+    }
+
+    fn check(&mut self, content: SizeInt32, texture: (u32, u32), now: Instant) -> Result<bool> {
+        if content == self.expected
+            && texture.0 >= self.expected.Width as u32
+            && texture.1 >= self.expected.Height as u32
+        {
+            self.retry_since = None;
+            return Ok(true);
+        }
+        if !self.received || self.retry_since.is_some() {
+            return Err(capture_changed());
+        }
+        self.retry_since = Some(now);
+        Ok(false)
+    }
+
+    fn check_timeout(&self, now: Instant) -> Result<()> {
+        if self
+            .retry_since
+            .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(1))
+        {
+            return Err(capture_changed());
+        }
+        Ok(())
+    }
 }
 
 struct CachedSrvCopy {
@@ -1058,6 +1157,7 @@ enum WindowBlit {
 }
 
 pub(crate) struct Capture {
+    pub(crate) stream: StreamGeometry,
     pub dev: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
     pub canvas: ID3D11Texture2D,
@@ -1080,7 +1180,7 @@ pub(crate) struct Capture {
     scaler: ScalerState,
     tone_mapper: Option<HdrToneMapper>,
     last_win_blit: Option<WindowBlit>,
-    region_clamped_warned: bool,
+    monitor_frames: Option<MonitorFrames>,
 }
 
 fn create_device_for_monitor(
@@ -1182,7 +1282,7 @@ impl Capture {
     pub(crate) fn open_for_stream(
         target: &Target,
         cursor: bool,
-        forced_dim: Option<(u32, u32)>,
+        original: Option<&StreamGeometry>,
         on_closed: impl Fn() + Send + 'static,
     ) -> Result<Self> {
         if let Target::Window { hwnd: id, .. } = target {
@@ -1197,15 +1297,17 @@ impl Capture {
                 SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             };
             // This dedicated thread also reads physical cursor and window coordinates.
-            let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let previous_dpi =
+                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            if previous_dpi.0.is_null() {
+                return Err(bad("화면 구성이 바뀌어 다시 선택해 주세요"));
+            }
 
             // Resolve HMONITOR before spawning device creation so multi-GPU adapter matching
             // and HDR detection bind to the exact GPU driving the target display.
-            let mut offset = (0, 0);
             let mut hwnd = None;
             let origin;
-            let mut region = None;
-            let mut resolved_monitor: Option<HMONITOR> = None;
+            let mut resolved_monitor = None;
             let hmon_for_device: Option<isize> = match target {
                 Target::Window { hwnd: id, rect, .. } => {
                     let window = HWND(*id as usize as _);
@@ -1214,12 +1316,10 @@ impl Capture {
                     let mon = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
                     (!mon.is_invalid()).then_some(mon.0 as isize)
                 }
-                Target::Monitor { monitor_id, .. } | Target::Region { monitor_id, .. } => {
+                Target::Monitor { monitor_id, rect } | Target::Region { monitor_id, rect } => {
                     let mut lookup = MonitorLookup {
                         name: monitor_id,
-                        index: 0,
                         found: None,
-                        index_fallback: None,
                     };
                     let _ = EnumDisplayMonitors(
                         None,
@@ -1227,18 +1327,18 @@ impl Capture {
                         Some(match_monitor),
                         LPARAM(&mut lookup as *mut _ as isize),
                     );
-                    let (monitor, bounds) = lookup
-                        .found
-                        .or(lookup.index_fallback)
-                        .ok_or_else(|| bad("모니터를 찾을 수 없음"))?;
-                    resolved_monitor = Some(monitor);
-                    if let Target::Region { rect, .. } = target {
-                        offset = region_offset(*rect, bounds)?;
-                        origin = (rect.x, rect.y);
-                        region = Some((rect.w, rect.h));
-                    } else {
-                        origin = (bounds.left, bounds.top);
-                    }
+                    let (monitor, bounds, device_name) = lookup.found.ok_or_else(|| {
+                        if original.is_some() {
+                            capture_changed()
+                        } else {
+                            bad("화면 구성이 바뀌어 다시 선택해 주세요")
+                        }
+                    })?;
+                    let whole = matches!(target, Target::Monitor { .. });
+                    let stream =
+                        StreamGeometry::monitor(device_name, bounds, *rect, whole, original)?;
+                    origin = (rect.x, rect.y);
+                    resolved_monitor = Some((monitor, stream));
                     (!monitor.is_invalid()).then_some(monitor.0 as isize)
                 }
             };
@@ -1252,16 +1352,41 @@ impl Capture {
             let item: GraphicsCaptureItem = if let Some(window) = hwnd {
                 factory.CreateForWindow(window)?
             } else {
-                let monitor = resolved_monitor.ok_or_else(|| bad("모니터를 찾을 수 없음"))?;
-                factory.CreateForMonitor(monitor)?
+                let (monitor, _) = resolved_monitor
+                    .as_ref()
+                    .ok_or_else(|| bad("모니터를 찾을 수 없음"))?;
+                factory.CreateForMonitor(*monitor)?
             };
             log::debug!("WGC target created at {} ms", begin.elapsed().as_millis());
             let pool_size = item.Size()?;
             log::debug!("WGC item resolved at {} ms", begin.elapsed().as_millis());
-            let (w, h) = forced_dim.or(region).unwrap_or((
-                pool_size.Width.max(0) as u32,
-                pool_size.Height.max(0) as u32,
-            ));
+            let stream = match resolved_monitor {
+                Some((_, stream)) => stream,
+                None => match original {
+                    Some(StreamGeometry::Monitor { .. }) => return Err(capture_changed()),
+                    Some(window) => window.clone(),
+                    None => StreamGeometry::Window((
+                        pool_size.Width.max(0) as u32,
+                        pool_size.Height.max(0) as u32,
+                    )),
+                },
+            };
+            let ((w, h), offset, monitor_frames) = match &stream {
+                StreamGeometry::Window(dim) => (*dim, (0, 0), None),
+                StreamGeometry::Monitor {
+                    monitor_rect: bounds,
+                    crop_origin,
+                    size,
+                    ..
+                } => {
+                    let expected = SizeInt32 {
+                        Width: bounds.right - bounds.left,
+                        Height: bounds.bottom - bounds.top,
+                    };
+                    let frames = MonitorFrames::new(expected, pool_size, *crop_origin, *size)?;
+                    (*size, *crop_origin, Some(frames))
+                }
+            };
             if w == 0 || h == 0 {
                 return Err(bad("빈 녹화 영역"));
             }
@@ -1363,6 +1488,7 @@ impl Capture {
             let closed_token = closed_guard.token.take();
             drop(closed_guard);
             Ok(Self {
+                stream,
                 dev,
                 ctx,
                 canvas,
@@ -1385,7 +1511,7 @@ impl Capture {
                 scaler: ScalerState::Pending,
                 tone_mapper,
                 last_win_blit: None,
-                region_clamped_warned: false,
+                monitor_frames,
             })
         })
     }
@@ -1546,51 +1672,21 @@ impl Capture {
             self.last_win_blit = Some(WindowBlit::Fit { dx, dy, dw, dh });
             return Ok(());
         }
-        let ((sx, sy, cw, ch), clamped) =
-            clamp_region_blit(self.offset, (self.w, self.h), (sw, sh));
-        if clamped && !self.region_clamped_warned {
-            log::warn!(
-                "WGC HDR 캡처 영역 축소 감지: src={}x{}, offset=({},{}), target={}x{} -> {}x{}로 클램핑",
-                sw,
-                sh,
-                self.offset.0,
-                self.offset.1,
-                self.w,
-                self.h,
-                cw,
-                ch
-            );
-            self.region_clamped_warned = true;
-        } else if !clamped {
-            self.region_clamped_warned = false;
-        }
-        if cw != self.w || ch != self.h {
-            self.ctx
-                .ClearRenderTargetView(&self.view, &[0., 0., 0., 1.]);
-        }
-        if cw > 0 && ch > 0 {
-            let vp_w = if cw == self.w {
-                crate::convert::even(cw).min(self.canvas_w)
-            } else {
-                cw
-            };
-            let vp_h = if ch == self.h {
-                crate::convert::even(ch).min(self.canvas_h)
-            } else {
-                ch
-            };
-            tm.render(
-                &self.dev,
-                &self.ctx,
-                &self.view,
-                tex,
-                desc,
-                (sx, sy, cw, ch),
-                (0, 0, cw, ch),
-                (vp_w, vp_h),
-            )?;
-        }
-        Ok(())
+        // MonitorFrames has checked both the full content and the texture.
+        let (sx, sy) = self.offset;
+        tm.render(
+            &self.dev,
+            &self.ctx,
+            &self.view,
+            tex,
+            desc,
+            (sx, sy, self.w, self.h),
+            (0, 0, self.w, self.h),
+            (
+                crate::convert::even(self.w).min(self.canvas_w),
+                crate::convert::even(self.h).min(self.canvas_h),
+            ),
+        )
     }
 
     unsafe fn blit_window(
@@ -1628,32 +1724,9 @@ impl Capture {
         self.last_win_blit = Some(WindowBlit::Crop { sx, sy, dx, dy });
     }
 
-    unsafe fn blit_region(&mut self, tex: &ID3D11Texture2D, (sw, sh): (u32, u32)) {
-        let ((sx, sy, cw, ch), clamped) =
-            clamp_region_blit(self.offset, (self.w, self.h), (sw, sh));
-        if clamped && !self.region_clamped_warned {
-            log::warn!(
-                "WGC 캡처 영역 축소 감지: src={}x{}, offset=({},{}), target={}x{} -> {}x{}로 클램핑",
-                sw,
-                sh,
-                self.offset.0,
-                self.offset.1,
-                self.w,
-                self.h,
-                cw,
-                ch
-            );
-            self.region_clamped_warned = true;
-        } else if !clamped {
-            self.region_clamped_warned = false;
-        }
-        if cw != self.w || ch != self.h {
-            self.ctx
-                .ClearRenderTargetView(&self.view, &[0., 0., 0., 1.]);
-        }
-        if cw > 0 && ch > 0 {
-            self.copy_subresource(tex, (sx, sy), (0, 0), (cw, ch));
-        }
+    unsafe fn blit_region(&mut self, tex: &ID3D11Texture2D) {
+        // Only complete monitor frames reach this path. Never clear or copy a partial crop.
+        self.copy_subresource(tex, self.offset, (0, 0), (self.w, self.h));
     }
 
     pub(crate) fn refresh(&mut self) -> Result<bool> {
@@ -1674,6 +1747,10 @@ impl Capture {
             }
             let now_at = Instant::now();
             let Some(mut frame) = self.next()? else {
+                if let Some(monitor) = &self.monitor_frames {
+                    monitor.check_timeout(now_at)?;
+                    return Ok(false);
+                }
                 if let Some(target_size) = self.resize.poll_due(self.pool_size, now_at) {
                     self.pool
                         .Recreate(&self.rt, self.pool_format, 2, target_size)?;
@@ -1685,15 +1762,34 @@ impl Capture {
                 frame = newer;
             }
             let size = frame.ContentSize()?;
-            if size.Width <= 0 || size.Height <= 0 {
-                return Ok(false);
-            }
-            let tex: ID3D11Texture2D = frame
-                .Surface()?
-                .cast::<IDirect3DDxgiInterfaceAccess>()?
-                .GetInterface()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
-            tex.GetDesc(&mut desc);
+            let tex = if size.Width > 0 && size.Height > 0 {
+                let tex: ID3D11Texture2D = frame
+                    .Surface()?
+                    .cast::<IDirect3DDxgiInterfaceAccess>()?
+                    .GetInterface()?;
+                tex.GetDesc(&mut desc);
+                Some(tex)
+            } else {
+                None
+            };
+            if let Some(monitor) = &mut self.monitor_frames {
+                if !monitor.check(size, (desc.Width, desc.Height), now_at)? {
+                    // Release both references before rebuilding. Keep the last good canvas.
+                    drop(tex);
+                    drop(frame);
+                    self.pool
+                        .Recreate(&self.rt, self.pool_format, 2, monitor.expected)
+                        .map_err(|e| {
+                            log::warn!("WGC frame pool resize failed: {e}");
+                            capture_changed()
+                        })?;
+                    return Ok(false);
+                }
+            }
+            let Some(tex) = tex else {
+                return Ok(false);
+            };
             let (sw, sh) = (
                 desc.Width.min(size.Width as u32),
                 desc.Height.min(size.Height as u32),
@@ -1717,7 +1813,7 @@ impl Capture {
                     self.blit_window(&tex, (desc.Width, desc.Height), (sw, sh));
                     updated = true;
                 } else {
-                    self.blit_region(&tex, (sw, sh));
+                    self.blit_region(&tex);
                     updated = true;
                 }
             }
@@ -1731,7 +1827,9 @@ impl Capture {
                 self.pool_size = size;
                 return Ok(false);
             }
-            if let Some(target_size) = self.resize.observe(self.pool_size, size, now_at) {
+            if let Some(monitor) = &mut self.monitor_frames {
+                monitor.received |= updated;
+            } else if let Some(target_size) = self.resize.observe(self.pool_size, size, now_at) {
                 self.pool
                     .Recreate(&self.rt, self.pool_format, 2, target_size)?;
                 self.pool_size = target_size;
@@ -1961,21 +2059,150 @@ mod tests {
     }
 
     #[test]
-    fn monitor_matches_named_and_unnamed_index_fallback() {
-        assert_eq!(parse_monitor_fallback_index("monitor-0"), Some(0));
-        assert_eq!(parse_monitor_fallback_index("monitor-2"), Some(2));
-        assert_eq!(parse_monitor_fallback_index(r"\\.\DISPLAY1"), None);
-        assert_eq!(parse_monitor_fallback_index("monitor-"), None);
-        assert_eq!(parse_monitor_fallback_index("monitor-abc"), None);
+    fn monitor_matching_never_uses_enumeration_order() {
+        let reordered = [r"\\.\DISPLAY2", r"\\.\DISPLAY1", ""];
+        assert_eq!(
+            reordered
+                .iter()
+                .position(|name| monitor_matches(r"\\.\display1", name)),
+            Some(1)
+        );
+        for name in reordered {
+            assert!(!monitor_matches("monitor-0", name));
+            assert!(!monitor_matches("monitor-2", name));
+        }
+        assert!(!monitor_matches("", ""));
+    }
 
-        // Named monitor matches case-insensitively.
-        assert!(monitor_matches(r"\\.\display1", r"\\.\DISPLAY1", 0));
-        assert!(!monitor_matches(r"\\.\DISPLAY2", r"\\.\DISPLAY1", 0));
+    #[test]
+    fn full_display_requires_exact_origin_and_extent() {
+        let bounds = RECT {
+            left: -1920,
+            top: -120,
+            right: 0,
+            bottom: 960,
+        };
+        let mut rect = Rect {
+            x: -1920,
+            y: -120,
+            w: 1920,
+            h: 1080,
+        };
+        assert_eq!(monitor_geometry(rect, bounds, true).unwrap().1, (0, 0));
+        rect.w -= 1;
+        assert!(monitor_geometry(rect, bounds, true).is_err());
+        rect.x += 1;
+        assert!(monitor_geometry(rect, bounds, true).is_err());
+        assert_eq!(monitor_geometry(rect, bounds, false).unwrap().1, (1, 0));
+        rect.x += 1;
+        assert!(monitor_geometry(rect, bounds, false).is_err());
+    }
 
-        // Unnamed monitor matches `"monitor-{index}"` at the corresponding enumeration index.
-        assert!(monitor_matches("monitor-1", "", 1));
-        assert!(!monitor_matches("monitor-1", "", 0));
-        assert!(!monitor_matches("", "", 0));
+    #[test]
+    fn tdr_reopen_pins_the_original_monitor_and_crop() {
+        let bounds = RECT {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        let rect = Rect {
+            x: 2020,
+            y: 100,
+            w: 640,
+            h: 360,
+        };
+        let original =
+            StreamGeometry::monitor("DISPLAY2".into(), bounds, rect, false, None).unwrap();
+        let reopen = |device: &str, bounds, rect| {
+            StreamGeometry::monitor(device.into(), bounds, rect, false, Some(&original))
+        };
+        assert_eq!(reopen("display2", bounds, rect).unwrap(), original);
+        let moved = RECT {
+            top: -200,
+            bottom: 880,
+            ..bounds
+        };
+        assert_eq!(region_offset(rect, bounds).unwrap(), (100, 100));
+        assert_eq!(region_offset(rect, moved).unwrap(), (100, 300));
+        for result in [
+            reopen("DISPLAY2", moved, rect),
+            reopen("DISPLAY2", moved, Rect { y: -100, ..rect }),
+            reopen("DISPLAY1", bounds, rect),
+            reopen("DISPLAY2", bounds, Rect { x: 2021, ..rect }),
+            reopen("DISPLAY2", bounds, Rect { w: 639, ..rect }),
+            reopen("DISPLAY2", bounds, Rect { y: -1, ..rect }),
+        ] {
+            assert_eq!(result.unwrap_err().code(), crate::E_CAPTURE_CHANGED);
+        }
+    }
+
+    #[test]
+    fn monitor_start_rejects_wrong_item_and_partial_or_empty_crop() {
+        let full = SizeInt32 {
+            Width: 1920,
+            Height: 1080,
+        };
+        let small = SizeInt32 {
+            Width: 1600,
+            Height: 900,
+        };
+        let crop = (641, 361);
+        assert!(MonitorFrames::new(full, small, (0, 0), crop).is_err());
+        assert!(MonitorFrames::new(full, full, (1280, 719), crop).is_err());
+        assert!(MonitorFrames::new(full, full, (1279, 720), crop).is_err());
+        assert!(MonitorFrames::new(full, full, (1920, 1080), crop).is_err());
+        assert!(MonitorFrames::new(full, full, (0, 0), (0, 0)).is_err());
+        let mut frames = MonitorFrames::new(full, full, (1279, 719), crop).unwrap();
+        let error = frames
+            .check(small, (1920, 1080), Instant::now())
+            .unwrap_err();
+        assert_eq!(crate::user_error(error), crate::CAPTURE_CHANGED);
+    }
+
+    #[test]
+    fn monitor_content_must_match_even_when_the_crop_would_fit() {
+        let full = SizeInt32 {
+            Width: 1920,
+            Height: 1080,
+        };
+        let now = Instant::now();
+        let mut frames = MonitorFrames::new(full, full, (0, 0), (80, 80)).unwrap();
+        assert!(frames.check(full, (1920, 1088), now).unwrap());
+        frames.received = true;
+        let mut changed = full;
+        changed.Width -= 1;
+        assert!(!frames.check(changed, (1920, 1080), now).unwrap());
+        changed.Width += 2;
+        let error = frames.check(changed, (1920, 1080), now).unwrap_err();
+        assert_eq!(error.code(), crate::E_CAPTURE_CHANGED);
+    }
+
+    #[test]
+    fn monitor_frame_retries_once_without_accepting_clipped_pixels() {
+        let full = SizeInt32 {
+            Width: 1920,
+            Height: 1080,
+        };
+        let small = SizeInt32 {
+            Width: 1280,
+            Height: 720,
+        };
+        let now = Instant::now();
+        let mut frames = MonitorFrames::new(full, full, (1500, 800), (300, 200)).unwrap();
+        assert!(frames.check(full, (1920, 1080), now).unwrap());
+        frames.received = true;
+        // A smaller content rect leaves a 0x0 crop even in a full-sized texture.
+        assert!(!frames.check(small, (1920, 1080), now).unwrap());
+        let error = frames
+            .check_timeout(now + Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(error.code(), crate::E_CAPTURE_CHANGED);
+        assert!(frames.check(full, (1920, 1080), now).unwrap());
+        assert!(frames.check_timeout(now + Duration::from_secs(1)).is_ok());
+        // Texture truncation and zero-sized content share the same retry budget.
+        assert!(!frames.check(full, (1600, 900), now).unwrap());
+        assert!(frames.check(SizeInt32::default(), (0, 0), now).is_err());
     }
 
     #[test]

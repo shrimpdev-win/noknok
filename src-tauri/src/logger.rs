@@ -9,14 +9,20 @@ use std::{
 
 const MAX_LOG_BYTES: u64 = 1_024 * 1_024;
 
-fn log_dir() -> Option<PathBuf> {
+pub fn logs_dir() -> PathBuf {
     let mut root = nk_output::files::local_dir();
     if root.as_os_str().is_empty() {
         root = std::env::var_os("LOCALAPPDATA")
             .filter(|v| !v.is_empty())
-            .map(|v| PathBuf::from(v).join("win.shrimpdev.noknok"))?;
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("win.shrimpdev.noknok");
     }
-    Some(root.join("logs"))
+    root.join("logs")
+}
+
+pub fn log_file_path() -> PathBuf {
+    logs_dir().join("noknok.log")
 }
 
 fn format_utc_timestamp() -> String {
@@ -250,9 +256,7 @@ impl log::Log for FileLogger {
 static LOGGER: OnceLock<FileLogger> = OnceLock::new();
 
 pub fn init() {
-    let Some(base) = log_dir() else {
-        return;
-    };
+    let base = logs_dir();
     let logger = LOGGER.get_or_init(|| {
         FileLogger::new(
             base.join("noknok.log"),

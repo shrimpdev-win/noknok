@@ -11,6 +11,7 @@ const id=new URLSearchParams(location.search).get('m');
 const FORMAT_LABELS={gif:'GIF',webp:'WebP',mp4:'MP4'};
 const RATIOS={free:0,'16:9':16/9,'4:3':4/3,'1:1':1};
 let monitor,state,inside=false,drag=null,locked=false,countdownSec=null;
+let surface=null,surfacePending=null,surfaceRequest=0,cursorRequest=0;
 // adjust: a dragged region (physical px) waiting for Enter / Start, still resizable and movable.
 let adjust=null,ratioKey='free',shownCount=null,noteTimer;
 let meterDesired=false, meterSent=false, meterScheduled=false, meterWork=Promise.resolve();
@@ -37,11 +38,92 @@ function setDrag(next) {
   tools.classList.toggle('dragging',drag!==null);
   adjustBar.classList.toggle('dragging',drag!==null);
 }
-function physical(x,y) {
-  const r=monitor.rect;
-  return {x:r.x+clamp(Math.round(x*monitor.scale),0,r.w),y:r.y+clamp(Math.round(y*monitor.scale),0,r.h)};
+function sameRect(a,b) {
+  return a && b && a.x===b.x && a.y===b.y && a.w===b.w && a.h===b.h;
 }
-function minRegion(scale=monitor?.scale || window.devicePixelRatio || 1) {return Math.max(8,Math.round(8*scale));}
+function resetSurface() {
+  surfaceRequest++;cursorRequest++;
+  surfacePending=null;
+  surface=null;locked=false;preview=false;previous.hidden=true;
+  const pointer=drag?.id;
+  clearAdjust();
+  if(pointer!=null && screenEl.hasPointerCapture?.(pointer))screenEl.releasePointerCapture(pointer);
+}
+function refreshSurface() {
+  // Settings broadcasts can overlap a submit. Share the query until a real
+  // surface change invalidates it, without superseding the submit's response.
+  if(surfacePending)return surfacePending;
+  const request=querySurface(++surfaceRequest).finally(()=>{
+    if(surfacePending===request)surfacePending=null;
+  });
+  surfacePending=request;
+  return request;
+}
+function axisScale(pixels,css,scale) {
+  // WebView can quantize even the viewport's DOMRect to a whole CSS pixel.
+  // Prefer native DPI within that rounding error; respect actual zoom otherwise.
+  return Math.abs(css-pixels/scale)<=0.5 ? scale : pixels/css;
+}
+async function querySurface(ticket) {
+  if(!monitor || !['selecting','countdown'].includes(state?.phase))return;
+  const {width,height}=screenEl.getBoundingClientRect();
+  let next;
+  try{next=await invoke('select_surface');}
+  catch(error){
+    // The page can load before the native selection layout is published.
+    if(ticket===surfaceRequest)resetSurface();
+    if(msgSpan.dataset.code==='other' && msgSpan.textContent===String(error?.message || error)){
+      msgSpan.dataset.code='surface';
+      if(surface)clearSurfaceError();
+    }
+    return;
+  }
+  if(ticket!==surfaceRequest)return;
+  const bounds=screenEl.getBoundingClientRect();
+  if(width!==bounds.width || height!==bounds.height){
+    resetSurface();return refreshSurface();
+  }
+  if(!monitor || next?.monitorId!==monitor.id || !Number.isSafeInteger(next.epoch) || next.epoch!==state.displayEpoch ||
+     !sameRect(next.monitorRect,monitor.rect) || !(next.clientRect?.w>0 && next.clientRect.h>0) ||
+     !width || !height || !(next.scale>0)){
+    resetSurface();return;
+  }
+  const kx=axisScale(next.clientRect.w,width,next.scale),ky=axisScale(next.clientRect.h,height,next.scale);
+  if(surface && (surface.epoch!==next.epoch || surface.scale!==next.scale ||
+     !sameRect(surface.clientRect,next.clientRect) || !sameRect(surface.monitorRect,next.monitorRect) ||
+     surface.kx!==kx || surface.ky!==ky))resetSurface();
+  // Keep object identity across unrelated state updates for outstanding gestures.
+  surface ??= {...next,kx,ky};
+  clearSurfaceError();
+  if(drag && !drag.surface)startGesture(drag,surface);
+  if(preview && state.settings.previous)position(previous,state.settings.previous.rect);
+  if(state.phase==='countdown'){markCountdown();renderCountdown();}
+  return surface;
+}
+function clearSurfaceError() {
+  if(msgSpan.dataset.code!=='surface')return;
+  delete msgSpan.dataset.code;
+  msgEl.hidden=true;statusText(msgSpan,'');
+}
+function rawPhysical(cx,cy,s) {
+  return {x:s.clientRect.x+cx*s.kx,y:s.clientRect.y+cy*s.ky};
+}
+function pixel(p) {
+  return {x:Math.round(p.x),y:Math.round(p.y)};
+}
+const PIXEL_EPSILON=1e-7;
+function outside(p,m) {
+  // Ignore floating point roundoff at the exclusive right/bottom edges.
+  return p.x<m.x-PIXEL_EPSILON || p.x>m.x+m.w+PIXEL_EPSILON ||
+    p.y<m.y-PIXEL_EPSILON || p.y>m.y+m.h+PIXEL_EPSILON;
+}
+function bounded(p,m,point=false) {
+  // A pixel hit must be inside the display. A crop may end on the exclusive edge.
+  const last=point?1:0;
+  const pos=point?pixel(p):p;
+  return {x:clamp(pos.x,m.x,m.x+m.w-last),y:clamp(pos.y,m.y,m.y+m.h-last)};
+}
+function minRegion(scale=surface?.scale || 1) {return Math.max(8,Math.round(8*scale));}
 function ratioValue() {return RATIOS[ratioKey] || 0;}
 function isAdjusting() {return Boolean(adjust) && state?.phase==='selecting';}
 
@@ -51,13 +133,15 @@ function fitInBounds(r) {
   return {x:clamp(r.x,m.x,m.x+m.w-w),y:clamp(r.y,m.y,m.y+m.h-h),w,h};
 }
 // Rectangle from a fixed anchor to a moving point, shrunk to the ratio when one is chosen.
-function cornerRect(a,p,ratio) {
-  const m=monitor.rect;
+function cornerRect(a,p,ratio,m=surface.monitorRect) {
   const sx=p.x>=a.x?1:-1, sy=p.y>=a.y?1:-1;
   const maxW=sx>0?m.x+m.w-a.x:a.x-m.x, maxH=sy>0?m.y+m.h-a.y:a.y-m.y;
   let w=Math.min(Math.abs(p.x-a.x),maxW), h=Math.min(Math.abs(p.y-a.y),maxH);
-  if(ratio){ if(w>h*ratio) w=Math.round(h*ratio); else h=Math.round(w/ratio); }
-  return {x:sx>0?a.x:a.x-w,y:sy>0?a.y:a.y-h,w,h};
+  if(ratio){ if(w>h*ratio) w=h*ratio; else h=w/ratio; }
+  // Round the two final edges together so the preview and submitted crop match.
+  const start=pixel(a),end=pixel({x:a.x+sx*w,y:a.y+sy*h});
+  return {x:Math.min(start.x,end.x),y:Math.min(start.y,end.y),
+    w:Math.abs(end.x-start.x),h:Math.abs(end.y-start.y)};
 }
 function edgeRect(o,edge,dx,dy,ratio) {
   const m=monitor.rect,min=minRegion();
@@ -102,14 +186,16 @@ function applyRatio(r) {
 }
 
 function position(el,r) {
-  const m=monitor.rect,scale=monitor.scale;
-  const x=clamp(r.x-m.x,0,m.w),y=clamp(r.y-m.y,0,m.h);
-  const w=clamp(r.x+r.w-m.x,0,m.w)-x,h=clamp(r.y+r.h-m.y,0,m.h)-y;
+  if(!surface){el.hidden=true;return;}
+  const {monitorRect:m,clientRect:c,kx,ky}=surface;
+  const x=Math.max(r.x,m.x),y=Math.max(r.y,m.y);
+  const w=Math.min(r.x+r.w,m.x+m.w)-x,h=Math.min(r.y+r.h,m.y+m.h)-y;
   if(w<=0 || h<=0){el.hidden=true;return;}
-  Object.assign(el.style,{left:x/scale+'px',top:y/scale+'px',width:w/scale+'px',height:h/scale+'px'});
+  const left=(x-c.x)/kx,top=(y-c.y)/ky;
+  Object.assign(el.style,{left:left+'px',top:top+'px',width:w/kx+'px',height:h/ky+'px'});
   el.hidden=false;
-  el.classList.toggle('near-bottom',(y+h)/scale+30>innerHeight);
-  el.classList.toggle('near-top',y/scale<34);
+  el.classList.toggle('near-bottom',top+h/ky+30>innerHeight);
+  el.classList.toggle('near-top',top<34);
 }
 function overlapArea(a,b) {
   if(!a || !b)return 0;
@@ -162,7 +248,23 @@ function placeAdjustBar() {
   adjustBar.style.left=x+'px';
   adjustBar.style.top=y+'px';
   box.classList.toggle('bar-above',above);
+  placeMessage();
 }
+function placeMessage() {
+  if(msgEl.hidden || adjustBar.hidden || !isAdjusting())return;
+  const msg=msgEl.getBoundingClientRect();
+  // Test the default position, independent of a previous lift or pop-in animation.
+  const height=screenEl.getBoundingClientRect().height,bottom=height-12;
+  const top=adjustBar.offsetTop,left=adjustBar.offsetLeft,gap=10;
+  if(msg.left<left+adjustBar.offsetWidth && msg.right>left &&
+     bottom+gap>top && bottom-msg.height<top+adjustBar.offsetHeight+gap){
+    const lift=Math.min(height-msg.height-8,height-top+gap);
+    msgEl.style.setProperty('--adjust-message-bottom',lift+'px');
+  } else msgEl.style.removeProperty('--adjust-message-bottom');
+}
+const messageObserver=new ResizeObserver(placeMessage);
+messageObserver.observe(msgEl);
+messageObserver.observe(adjustBar);
 function syncRatioButtons() {
   for(const b of adjustBar.querySelectorAll('[data-ratio]')) b.setAttribute('aria-pressed',String(b.dataset.ratio===ratioKey));
 }
@@ -190,12 +292,28 @@ function invalidate() {
   if(!isAdjusting())mark(null);
 }
 function clearAdjust() {adjust=null;setDrag(null);invalidate();}
-async function confirmAdjust() {
-  if(!adjust || locked || drag || !monitor || state?.phase!=='selecting')return;
-  const rect={...adjust};
+function cancelSelection() {
+  resetSurface();
+  return action('cancel_select');
+}
+async function submit(target,point=null) {
+  if(locked || drag || !monitor || !surface || state?.phase!=='selecting')return;
+  const snapshot=surface,selection=adjust;
   locked=true;
-  try{await invoke('confirm_select',{target:{kind:'region',monitorId:monitor.id,rect}});}
-  catch{} finally{locked=false;}
+  try{
+    if(point){
+      const hit=await invoke('window_at',point);
+      if(!hit || surface!==snapshot)return;
+      target={kind:'window',...hit};
+    }
+    // Native moves can change the screen origin without a DOM resize.
+    const current=await refreshSurface();
+    if(current!==snapshot || surface!==snapshot || adjust!==selection)return;
+    await invoke('confirm_select',{target,epoch:snapshot.epoch});
+  } catch{} finally{if(surface===snapshot)locked=false;}
+}
+function confirmAdjust() {
+  if(adjust && monitor)return submit({kind:'region',monitorId:monitor.id,rect:{...adjust}});
 }
 async function probe() {
   if(!pending || probeBusy)return;
@@ -213,6 +331,12 @@ function restartCountdownMotion() {
   void countdownEl.offsetWidth;
   countdownNum.classList.add('pop');
   cdProgress.classList.add('sweep');
+}
+function markCountdown() {
+  if(!monitor || !state.target?.rect)return;
+  const isOwner=ownerMonitorId(state.monitors,state.target)===monitor.id;
+  const isWindow=state.target.kind==='window';
+  mark(state.target.rect,isWindow?state.target.title:'',isOwner,isWindow?'window':'');
 }
 function renderCountdown() {
   const isCountdown=state?.phase==='countdown';
@@ -269,6 +393,7 @@ function showNote(text) {
   withoutMic.hidden=true;delete msgSpan.dataset.code;
   msgSpan.dataset.note='switched';
   statusText(msgSpan,text);msgEl.hidden=false;
+  placeMessage();
   noteTimer=setTimeout(()=>{
     if(msgSpan.dataset.note!=='switched')return;
     delete msgSpan.dataset.note;msgEl.hidden=true;statusText(msgSpan,'');
@@ -290,16 +415,15 @@ function chooseFormat(format,{fromKey=false}={}) {
   }
   action('set_settings',{patch:{format}});
 }
-async function fullMonitor() {
-  if(!monitor || locked || state?.phase!=='selecting')return;
-  adjust=null;invalidate();previous.hidden=true;locked=true;
-  try{await invoke('confirm_select',{target:{kind:'monitor',monitorId:monitor.id,rect:monitor.rect}});}
-  catch{} finally{locked=false;}
+function fullMonitor() {
+  if(!monitor || !surface || locked || drag || state?.phase!=='selecting')return;
+  adjust=null;invalidate();previous.hidden=true;
+  return submit({kind:'monitor',monitorId:monitor.id,rect:surface.monitorRect});
 }
 $('#previous').onpointerenter=$('#previous').onfocus=()=>previewPrevious(true);
 $('#previous').onpointerleave=$('#previous').onblur=()=>previewPrevious(false);
 $('#previous').onclick=()=>action('start_previous');
-$('#cancel').onclick=()=>action('cancel_select');
+$('#cancel').onclick=cancelSelection;
 $('#start-region').onclick=confirmAdjust;
 $('#cancel-region').onclick=clearAdjust;
 withoutMic.onclick=()=>{action('set_settings',{patch:{mic:false}});msgEl.hidden=true;withoutMic.hidden=true;delete msgSpan.dataset.code;};
@@ -316,22 +440,22 @@ syncRatioButtons();
 screenEl.oncontextmenu=e=>{
   e.preventDefault();
   if(isAdjusting()){clearAdjust();return;}
-  action('cancel_select');
+  cancelSelection();
 };
 const FORMAT_KEYS={Digit1:'gif',Digit2:'webp',Digit3:'mp4',Numpad1:'gif',Numpad2:'webp',Numpad3:'mp4'};
 document.onkeydown=e=>{
   if(e.key==='Escape'){
     e.preventDefault();
     if(isAdjusting()){clearAdjust();return;}
-    action('cancel_select');
+    cancelSelection();
     return;
   }
-  if(state?.phase!=='selecting' || e.ctrlKey || e.altKey || e.metaKey)return;
+  if(state?.phase!=='selecting' || !monitor || drag || e.ctrlKey || e.altKey || e.metaKey)return;
   if(e.key==='Enter'){
     // A keyboard-focused button keeps its own Enter; after a mouse click Enter starts recording.
     if(e.repeat || e.target?.closest?.('button')?.matches(':focus-visible'))return;
     e.preventDefault();
-    if(locked)return;
+    if(locked || !surface)return;
     if(isAdjusting())confirmAdjust();
     else if(state.settings.previous?.rect)action('start_previous');
     return;
@@ -341,7 +465,7 @@ document.onkeydown=e=>{
   if(FORMAT_KEYS[e.code]){e.preventDefault();chooseFormat(FORMAT_KEYS[e.code],{fromKey:true});return;}
   if(isAdjusting() && !drag && e.key.startsWith('Arrow')){
     e.preventDefault();
-    const step=Math.max(1,Math.round((e.shiftKey?10:1)*(monitor.scale || 1)));
+    const step=Math.max(1,Math.round((e.shiftKey?10:1)*surface.scale));
     const dx=e.key==='ArrowLeft'?-step:e.key==='ArrowRight'?step:0;
     const dy=e.key==='ArrowUp'?-step:e.key==='ArrowDown'?step:0;
     adjust=moveRect(adjust,dx,dy);
@@ -351,63 +475,85 @@ document.onkeydown=e=>{
 screenEl.onpointerenter=()=>setInside(true);
 screenEl.onpointerleave=()=>{if(!drag){setInside(false);if(state?.phase==='selecting')invalidate();}};
 screenEl.onpointerdown=e=>{
-  if(e.button!==0 || locked || !monitor || state?.phase!=='selecting' || tools.contains(e.target) || adjustBar.contains(e.target) || e.target.closest('#message'))return;
-  const scale=monitor.scale || window.devicePixelRatio || 1;
-  const base={id:e.pointerId,cx:e.clientX,cy:e.clientY,scale,maxDist:0};
+  if(e.button!==0 || drag || locked || !monitor || state?.phase!=='selecting' || tools.contains(e.target) || adjustBar.contains(e.target) || e.target.closest('#message'))return;
+  // Capture synchronously: a quick click can finish before the native query returns.
+  screenEl.setPointerCapture(e.pointerId);
+  const base={id:e.pointerId,cx:e.clientX,cy:e.clientY,maxDist:0,queue:[],surface:null,crossed:false};
   const handle=adjust?e.target.closest('.handle'):null;
-  if(handle) setDrag({...base,mode:'resize',edge:handle.dataset.h,origin:{...adjust}});
-  else if(adjust && e.target.closest('#box')) setDrag({...base,mode:'move',origin:{...adjust}});
+  if(handle)setDrag({...base,mode:'resize',edge:handle.dataset.h,origin:{...adjust}});
+  else if(adjust && e.target.closest('#box'))setDrag({...base,mode:'move',origin:{...adjust}});
   else {
     const fromAdjust=Boolean(adjust);
     adjust=null;invalidate();
-    setDrag({...base,mode:'new',start:physical(e.clientX,e.clientY),fromAdjust});
+    setDrag({...base,mode:'new',fromAdjust});
   }
-  screenEl.setPointerCapture(e.pointerId);
+  refreshSurface();
 };
-screenEl.onpointermove=e=>{
-  if(!monitor || locked || state?.phase!=='selecting')return;
-  if(!inside)setInside(true);
-  if(drag){
-    if(e.pointerId!==drag.id)return;
-    const dx=Math.round((e.clientX-drag.cx)*drag.scale),dy=Math.round((e.clientY-drag.cy)*drag.scale);
-    drag.maxDist=Math.max(drag.maxDist,Math.abs(dx),Math.abs(dy));
-    if(drag.mode==='new'){mark(cornerRect(drag.start,physical(e.clientX,e.clientY),ratioValue()));return;}
-    const next=drag.mode==='move'?moveRect(drag.origin,dx,dy):resizeRect(drag.origin,drag.edge,dx,dy,ratioValue());
-    const min=minRegion(drag.scale);
+function startGesture(d,s) {
+  d.surface=s;
+  d.rawStart=rawPhysical(d.cx,d.cy,s);
+  d.start=bounded(d.rawStart,s.monitorRect);
+  d.crossed=outside(d.rawStart,s.monitorRect);
+  for(const sample of d.queue)trackGesture(d,sample);
+  d.queue.length=0;
+}
+function trackGesture(d,sample) {
+  const {cx,cy,up,shift}=sample;
+  const s=d.surface;
+  const raw=rawPhysical(cx,cy,s),p=bounded(raw,s.monitorRect);
+  const dx=raw.x-d.rawStart.x,dy=raw.y-d.rawStart.y;
+  d.maxDist=Math.max(d.maxDist,Math.hypot(dx,dy));
+  d.crossed ||= outside(raw,s.monitorRect);
+  const min=minRegion(s.scale);
+  if(d.mode!=='new'){
+    const x=Math.round(dx),y=Math.round(dy);
+    const next=d.mode==='move'?moveRect(d.origin,x,y):resizeRect(d.origin,d.edge,x,y,ratioValue());
     if(next.w>=min && next.h>=min){adjust=next;mark(adjust,'',true);}
+    if(up){setDrag(null);invalidate();}
     return;
   }
-  if(adjust)return;
-  if(tools.contains(e.target)){invalidate();return;}
-  pending=physical(e.clientX,e.clientY);probe();
-};
-screenEl.onpointercancel=screenEl.onlostpointercapture=()=>{setDrag(null);if(state?.phase==='selecting')invalidate();};
-screenEl.onpointerup=async e=>{
-  if(!drag || drag.id!==e.pointerId || locked || state?.phase!=='selecting'){if(drag?.id===e.pointerId)setDrag(null);return;}
-  const d=drag;
-  if(d.mode!=='new'){setDrag(null);invalidate();return;}
-  const p=physical(e.clientX,e.clientY),r=cornerRect(d.start,p,ratioValue());
-  const cancelDist=Math.max(12,Math.round(12*d.scale));
-  const maxDist=Math.max(d.maxDist,Math.round(Math.abs(e.clientX-d.cx)*d.scale),Math.round(Math.abs(e.clientY-d.cy)*d.scale));
+  const r=cornerRect(d.start,p,ratioValue(),s.monitorRect);
+  if(!up){mark(r);return;}
   setDrag(null);
-  const min=minRegion(d.scale);
-  // Drag-and-release starts recording immediately (like Chalkak); hold Shift to fine-tune in adjust mode.
   if(r.w>=min && r.h>=min){
     adjust=r;invalidate();
-    if(!e.shiftKey)confirmAdjust();
+    if(d.crossed)showNote(()=>t('select.crossMonitorHint'));
+    else if(!shift)confirmAdjust();
     return;
   }
   invalidate();
-  if(maxDist>=cancelDist || d.fromAdjust)return;
-  locked=true;
-  try {
-    const hit=await invoke('window_at',p);if(!hit)return;
-    await invoke('confirm_select',{target:{kind:'window',...hit}});
-  } catch {} finally {locked=false;}
+  if(d.crossed || d.maxDist+PIXEL_EPSILON>=5*s.scale || d.fromAdjust)return;
+  submit(null,bounded(raw,s.monitorRect,true));
+}
+function sampleGesture(e,up) {
+  const d=drag;
+  if(!d || d.id!==e.pointerId || d.released)return;
+  d.released=up;
+  const sample={cx:e.clientX,cy:e.clientY,up,shift:e.shiftKey};
+  if(d.surface)trackGesture(d,sample);
+  else if(d.queue.length<256)d.queue.push(sample);
+  else resetSurface();
+}
+screenEl.onpointermove=e=>{
+  if(!monitor || locked || state?.phase!=='selecting')return;
+  if(!inside)setInside(true);
+  if(drag){sampleGesture(e,false);return;}
+  if(adjust || !surface)return;
+  if(tools.contains(e.target)){invalidate();return;}
+  pending=bounded(rawPhysical(e.clientX,e.clientY,surface),surface.monitorRect,true);
+  probe();
 };
+screenEl.onpointercancel=screenEl.onlostpointercapture=e=>{
+  if(drag?.id!==e.pointerId || drag.released)return;
+  setDrag(null);invalidate();
+};
+screenEl.onpointerup=e=>sampleGesture(e,true);
 window.addEventListener('focus',()=>setInside(true));
-window.addEventListener('resize',()=>{renderCountdown();renderAdjust();});
-let cursorRequest=0;
+window.addEventListener('resize',()=>{
+  resetSurface();
+  refreshSurface();
+  renderCountdown();
+});
 function locateCursor() {
   const cursorPosition=window.__TAURI__?.window?.cursorPosition;
   if(!cursorPosition || !monitor)return;
@@ -421,9 +567,13 @@ await begin(s=>{
   const prevPhase=state?.phase;
   const entering=prevPhase!=='selecting' && s.phase==='selecting';
   const enteringCountdown=prevPhase!=='countdown' && s.phase==='countdown';
-  state=s;monitor=s.monitors.find(m=>m.id===id) || (!id?s.monitors[0]:null);
-  if(entering || s.phase!=='selecting'){
-    adjust=null;setDrag(null);locked=false;preview=false;invalidate();previous.hidden=true;
+  const next=s.monitors.find(m=>m.id===id) || (!id?s.monitors[0]:null);
+  const changed=state?.displayEpoch!==s.displayEpoch || !next || !monitor || monitor.id!==next.id ||
+    monitor.scale!==next.scale || !sameRect(monitor.rect,next.rect);
+  state=s;monitor=next;
+  if(entering || changed || s.phase!=='selecting'){
+    resetSurface();
+    if(entering){ratioKey='free';syncRatioButtons();}
     if(prevPhase!==s.phase){
       clearTimeout(noteTimer);
       msgEl.hidden=true;withoutMic.hidden=true;
@@ -433,11 +583,11 @@ await begin(s=>{
   }
   if(s.phase!=='countdown')countdownSec=null;
   else if(enteringCountdown && countdownSec==null)countdownSec=3;
-  if(!monitor)return;
-  if(s.phase==='countdown' && s.target?.rect){
-    const isOwner=ownerMonitorId(s.monitors,s.target)===monitor.id;
-    const isWindow=s.target.kind==='window';
-    mark(s.target.rect,isWindow?s.target.title:'',isOwner,isWindow?'window':'');
+  refreshSurface();
+  if(!monitor){
+    tools.hidden=hintEl.hidden=countdownEl.hidden=true;
+    syncMeter(false);
+    return;
   }
   if(entering || enteringCountdown)locateCursor();
   controls();

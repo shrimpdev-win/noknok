@@ -29,18 +29,80 @@ cancelBtn.onclick=()=>{
   setCancelConfirm(false);
   action('cancel_recording');
 };
-function resizeHud() {
-  const width=hud.offsetWidth, height=hud.offsetHeight;
-  if (width<=0 || height<=0) return;
-  const w=width+4, h=height+4, key=w+'x'+h+'@'+window.devicePixelRatio;
-  if (key===lastLayout) return;
-  lastLayout=key;
+let layoutSeq=0, requested='', retryCount=0, retryTimer=0, displayEpoch;
+let exhausted=false;
+function resetHudLayout() {
+  ++layoutSeq;
+  clearTimeout(retryTimer);
+  lastLayout=requested='';
+  exhausted=false;
+  retryCount=0;
+  delete hud.dataset.compact;
+  hud.style.removeProperty('--hud-limit');
+}
+function compactHud(available) {
+  hud.dataset.compact='1';
+  hud.style.setProperty('--hud-limit',Math.max(1,Math.floor(available)-4)+'px');
+}
+function fitsViewport() {
+  const rect=hud.getBoundingClientRect();
+  return window.innerWidth>=Math.ceil(rect.width) && window.innerHeight>=Math.ceil(rect.height);
+}
+function resizeHud(retry=false) {
+  const rect=hud.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const w=Math.ceil(rect.width)+4, h=Math.ceil(rect.height)+4;
+  const key=w+'x'+h+'@'+window.devicePixelRatio+':'+(hud.dataset.compact || 'full');
+  if (key===lastLayout && fitsViewport()) return;
+  if (key===requested && !retry) return;
+  if (key!==requested) {
+    retryCount=0;
+    exhausted=false;
+  }
+  clearTimeout(retryTimer);
+  requested=key;
+  lastLayout='';
+  const seq=++layoutSeq;
   layoutWork=layoutWork.then(async()=>{
-    if (key!==lastLayout) return;
-    try {await invoke('hud_layout',{width:w,height:h});}
-    catch {if (lastLayout===key) lastLayout='';}
+    if (seq!==layoutSeq) return;
+    try {
+      const res=await invoke('hud_layout',{width:w,height:h});
+      if (seq!==layoutSeq) return;
+      const scale=res?.scale || 1;
+      const available=res?.workWidth>0 ? res.workWidth/scale : window.innerWidth;
+      if ((!res?.applied && !hud.dataset.compact) || available<w) {
+        compactHud(available);
+        // A different size starts a new negotiation. An unchanged one uses the retry budget.
+        resizeHud();
+        if (seq!==layoutSeq) return;
+      }
+      if (res?.applied && fitsViewport() && res.width/scale>=w-4 && res.height/scale>=h-4) {
+        lastLayout=key;
+        requested='';
+        return;
+      }
+    } catch {
+      if (seq!==layoutSeq) return;
+    }
+    if (retryCount>=3) {
+      // Fit the actual client even when native placement never converges.
+      exhausted=true;
+      if (!fitsViewport()) compactHud(window.innerWidth);
+      return;
+    }
+    retryCount++;
+    requestAnimationFrame(()=>{
+      if (seq===layoutSeq) retryTimer=setTimeout(()=>{
+        if (seq===layoutSeq) resizeHud(true);
+      },80);
+    });
   });
 }
+window.addEventListener('resize',()=>{
+  if (exhausted) requested='';
+  if (!fitsViewport()) lastLayout='';
+  resizeHud();
+});
 function syncMeter() {
   const micMissing=activeWarnings.some(w=>w?.code==='mic-missing');
   $('.meter').hidden=!micEnabled || micMissing;
@@ -76,14 +138,18 @@ function paused(value) {
   $('#inline-paused').hidden=!value || !$('#hint').hidden;
   resizeHud();
 }
-new ResizeObserver(resizeHud).observe(hud);
+new ResizeObserver(()=>resizeHud()).observe(hud);
 let dprMedia=null;
 function watchDpr() {
   dprMedia=matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-  dprMedia.addEventListener('change',()=>{resizeHud();watchDpr();},{once:true});
+  dprMedia.addEventListener('change',()=>{resetHudLayout();resizeHud();watchDpr();},{once:true});
 }
 watchDpr();
 await begin(s=>{
+  if (s.displayEpoch!==displayEpoch) {
+    displayEpoch=s.displayEpoch;
+    resetHudLayout();
+  }
   const prevPhase=phase;
   phase=s.phase;
   if (!['paused','recording'].includes(s.phase)) {

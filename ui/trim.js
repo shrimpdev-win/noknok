@@ -1,5 +1,5 @@
 import {statusText,t} from './shared/i18n.js';
-import {begin,invoke,fileUrl,draggable,closeWindow,$} from './shared/api.js';
+import {begin,action,invoke,fileUrl,draggable,closeWindow,$} from './shared/api.js';
 import {icons} from './shared/icons.js';
 import {filmstrip} from './shared/filmstrip.js';
 import {setMiddleEllipsis} from './shared/format.js';
@@ -9,7 +9,8 @@ draggable($('.titlebar'));
 const video=$('#video'), timeline=$('#timeline'), start=$('#start'), end=$('#end'), saveAsNewBtn=$('#save-as-new');
 const muteBtn=$('#mute'), retryBtn=$('#retry-video'), playheadTime=$('#playhead-time');
 let clip=null, rawMs=0, fps=30, frames=0, first=0, last=0;
-let busy=false, cancelling=false, saving=false, dirty=false, videoError=false, offerSaveAsNew=false, identity='', drag=null, animation=0, saveOp=0;
+let initialStart=0,initialEnd=0;
+let busy=false, saving=false, dirty=false, videoError=false, offerSaveAsNew=false, identity='', drag=null, animation=0, saveOp=null;
 let hasPendingClip=false, pendingClip=null, pendingSettings=null, pendingClipKey=null;
 let escArmed=false, escTimer=0;
 const MOVE_DEADZONE=4;
@@ -55,6 +56,8 @@ function syncPlay() {
   }
 }
 function update() {
+  dirty=first!==initialStart || last!==initialEnd;
+  if (!dirty && escArmed) disarmEsc();
   const from=frameMs(first),to=frameMs(last);
   timeline.style.setProperty('--start',100*first/(frames||1)+'%');
   timeline.style.setProperty('--end',100*last/(frames||1)+'%');
@@ -80,12 +83,13 @@ function update() {
   $('#save').classList.toggle('primary',!offerSaveAsNew);
   syncMute();
   $('#close').disabled=busy;
-  $('#cancel').disabled=cancelling;
 }
 function duration(ms, keepSelection=false) {
   rawMs=Math.max(0,ms || 0);
   // Raw duration is rounded to milliseconds. Avoid adding an empty final frame.
   frames=rawMs>0?Math.max(1,Math.ceil((rawMs-0.5)*fps/1000)):0;
+  initialStart=0;
+  initialEnd=frames;
   if (keepSelection && frames>0) {
     last=clamp(last,1,frames);
     first=clamp(first,0,Math.max(0,last-1));
@@ -124,7 +128,6 @@ function adjust(handle,frame) {
   const nextFirst=handle===start?clamp(frame,0,last-1):first;
   const nextLast=handle===start?last:clamp(frame,first+1,frames);
   if(nextFirst!==first || nextLast!==last){
-    dirty=true;
     first=nextFirst;
     last=nextLast;
     update();
@@ -171,7 +174,6 @@ timeline.onpointermove=e=>{
     }
     const shift=clamp(delta,-drag.first,frames-drag.last);
     const nextFirst=drag.first+shift,nextLast=drag.last+shift;
-    if(shift!==0) dirty=true;
     if(nextFirst!==first || nextLast!==last){
       first=nextFirst;
       last=nextLast;
@@ -253,7 +255,6 @@ function loadClip(next,settings,loadMedia=!document.hidden && !busy) {
   pendingClipKey=null;
   setDrag(null);
   disarmEsc();
-  dirty=false;
   videoError=false;
   offerSaveAsNew=false;
   message('');
@@ -283,19 +284,22 @@ function requestClose(){
   clearTimeout(escTimer);
   escTimer=setTimeout(disarmEsc,3000);
 }
+// The first request can arrive before the export worker installs its token.
+function requestTrimCancel(){
+  action('cancel_export',{kind:'trim'});
+}
 function cancel(){
   disarmEsc();
-  if(busy){
-    if(cancelling)return;
-    cancelling=true;
-    update();
-    invoke('cancel_export').catch(()=>{});
+  if(saveOp){
+    saveOp.pendingCancel=true;
+    message(()=>t('trim.cancelling'));
+    requestTrimCancel();
     return;
   }
   if(hasPendingClip){
     loadClip(pendingClip,pendingSettings,false);
   } else {
-    dirty=false;videoError=false;offerSaveAsNew=false;
+    videoError=false;offerSaveAsNew=false;
     releaseVideo();
     duration(clip?(clip.rawDurationMs || clip.durationMs):0);
     message('');
@@ -311,7 +315,7 @@ function stepPlayhead(step){
   seek(currentFrame()+step);
 }
 document.onkeydown=e=>{
-  if(e.key==='Escape'){e.preventDefault();requestClose();return;}
+  if(e.key==='Escape'){e.preventDefault();if(!e.repeat)requestClose();return;}
   const onSlider=e.target.matches?.('[role=slider]');
   const onButton=Boolean(e.target.closest?.('button')) && !onSlider;
   if((e.ctrlKey || e.metaKey) && !e.altKey && e.code==='KeyS'){
@@ -362,8 +366,9 @@ document.addEventListener('visibilitychange',()=>{
 });
 async function saveClip(saveAsNew=false){
   if((saveAsNew?saveAsNewBtn.disabled:$('#save').disabled) || hasPendingClip)return;
-  const op=++saveOp;
-  busy=true;cancelling=false;
+  const op={pendingCancel:false,stateRetried:false,progressRetried:false};
+  saveOp=op;
+  busy=true;
   if(!saveAsNew) offerSaveAsNew=false;
   video.pause();update();message(()=>t('saving',{percent:0}));
   try{
@@ -373,16 +378,20 @@ async function saveClip(saveAsNew=false){
     if(op!==saveOp)return;
     if(!saved){message('');return;}
     if(hasPendingClip)loadClip(pendingClip,pendingSettings,false);
-    else {dirty=false;offerSaveAsNew=false;releaseVideo();}
+    else {first=initialStart;last=initialEnd;offerSaveAsNew=false;releaseVideo();}
     closeWindow();
   }
-  catch(e){if(op===saveOp && !document.hidden && !cancelling)message(String(e?.message || e));}
-  finally{if(op===saveOp){busy=false;cancelling=false;if(document.hidden)releaseVideo();$('#empty').hidden=!!clip;$('#editor').hidden=!clip;update();}}
+  catch(e){if(op===saveOp && !document.hidden)message(String(e?.message || e));}
+  finally{if(op===saveOp){busy=false;saveOp=null;if(document.hidden)releaseVideo();$('#empty').hidden=!!clip;$('#editor').hidden=!clip;update();}}
 }
 $('#save').onclick=()=>saveClip(false);
 saveAsNewBtn.onclick=()=>saveClip(true);
 await begin(s=>{
   saving=s.phase!=='idle';
+  if(s.phase==='saving' && saveOp?.pendingCancel && !saveOp.stateRetried){
+    saveOp.stateRetried=true;
+    requestTrimCancel();
+  }
   if(saving && !video.paused)video.pause();
   syncPlay();
   const next=s.lastClip,key=clipKey(next);
@@ -401,14 +410,25 @@ await begin(s=>{
   }
   $('#empty').hidden=!!clip;$('#editor').hidden=!clip;update();
 },{
-  saving:e=>{if(!document.hidden)message(()=>t('saving',{percent:Math.round(e.progress*100)}));},
+  saving:e=>{
+    if(e?.kind!=='trim' || !saveOp)return;
+    if(saveOp.pendingCancel){
+      if(!saveOp.progressRetried){
+        saveOp.progressRetried=true;
+        requestTrimCancel();
+      }
+      return;
+    }
+    if(document.hidden)return;
+    message(()=>t('saving',{percent:Math.round(e.progress*100)}));
+  },
   'trim-reset':()=>{
-    ++saveOp;
-    busy=false;cancelling=false;
+    saveOp=null;
+    busy=false;
     if(hasPendingClip){
       loadClip(pendingClip,pendingSettings,false);
     } else {
-      setDrag(null);disarmEsc();dirty=false;videoError=false;offerSaveAsNew=false;
+      setDrag(null);disarmEsc();videoError=false;offerSaveAsNew=false;
       releaseVideo();
       duration(clip?(clip.rawDurationMs || clip.durationMs):0);
       message('');

@@ -21,10 +21,15 @@ Thank you for your interest in improving **Noknok**!
 ## Local Checks Before Opening a Pull Request
 All pull requests must pass:
 ```powershell
-node scripts/check-ui.mjs
+npm run check:ui
+npm run check:render
+npm run check:installer
 cargo fmt --all -- --check
+cargo fmt --manifest-path installer/Cargo.toml -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --manifest-path installer/Cargo.toml --all-targets -- -D warnings
 cargo test --locked --workspace
+cargo test --locked --manifest-path installer/Cargo.toml
 ```
 
 ## Licensing

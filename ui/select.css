@@ -113,6 +113,8 @@ kbd {font:inherit;font-size:12px;line-height:1.2;color:var(--sel-sub);padding:1p
 
 #hint,#message {position:absolute;left:50%;transform:translateX(-50%);bottom:20px;pointer-events:none;white-space:nowrap;max-width:calc(100% - 24px);overflow:hidden;text-overflow:ellipsis}
 #message {bottom:60px;display:flex;align-items:center;gap:8px}
+#message span {min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:center}
+#tools[data-adjusting="true"] ~ #message {bottom:var(--adjust-message-bottom,12px)}
 #message[hidden] {display:none}
 #without-mic {min-height:28px;color:#161614;background:var(--sel-ink);border-radius:var(--r-pill,999px);pointer-events:auto}
 #without-mic:hover {background:#fff}

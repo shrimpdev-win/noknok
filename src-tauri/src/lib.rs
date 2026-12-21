@@ -240,7 +240,11 @@ fn is_orphan_roaming_temp(name: &str) -> bool {
         || (lower.starts_with(".noknok-") && lower.ends_with(".json"))
 }
 
-fn cleanup_dirs(local_base: Option<&std::path::Path>, roaming_base: Option<&std::path::Path>) {
+fn cleanup_dirs(
+    local_base: Option<&std::path::Path>,
+    roaming_base: Option<&std::path::Path>,
+    purge_settings: bool,
+) {
     if let Some(local) = local_base {
         if let Some(local_final) = canonical_final_path(local) {
             let app_local = local.join("win.shrimpdev.noknok");
@@ -277,30 +281,32 @@ fn cleanup_dirs(local_base: Option<&std::path::Path>, roaming_base: Option<&std:
                         let Some(name) = file_name.to_str() else {
                             continue;
                         };
-                        if is_orphan_roaming_temp(name) {
+                        let lower = name.to_ascii_lowercase();
+                        let should_delete = is_orphan_roaming_temp(name)
+                            || (purge_settings
+                                && matches!(lower.as_str(), "settings.json" | "settings.json.bak"));
+                        if should_delete {
                             let _ = safe_delete_verified(&entry.path(), &app_roaming_final, false);
                         }
                     }
+                }
+                if purge_settings {
+                    let _ = safe_delete_verified(&app_roaming, &roaming_final, true);
                 }
             }
         }
     }
 }
 
-pub fn uninstall_cleanup() {
+/// Removes Noknok's local cache/logs/WebView2/temp files safely without following junctions or
+/// reparse points, and removes `settings.json` only when `purge_settings` is requested.
+/// User recordings under `Videos\Noknok` (or custom save folders) are NEVER touched.
+pub fn uninstall_cleanup(purge_settings: bool) {
     use ::windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_RoamingAppData};
     let _ = settings_store::autostart(false);
     let local = known_folder(&FOLDERID_LocalAppData).or_else(|| env_abs_dir("LOCALAPPDATA"));
     let roaming = known_folder(&FOLDERID_RoamingAppData).or_else(|| env_abs_dir("APPDATA"));
-    cleanup_dirs(local.as_deref(), roaming.as_deref());
-}
-
-fn startup_log_path() -> Option<std::path::PathBuf> {
-    let mut root = nk_output::files::local_dir();
-    if root.as_os_str().is_empty() {
-        root = env_abs_dir("LOCALAPPDATA")?.join("win.shrimpdev.noknok");
-    }
-    Some(root.join("logs").join("noknok.log"))
+    cleanup_dirs(local.as_deref(), roaming.as_deref(), purge_settings);
 }
 
 fn show_startup_error(err: &str) {
@@ -309,36 +315,60 @@ fn show_startup_error(err: &str) {
     let lang = i18n::Language::resolve("system");
     let title = HSTRING::from(lang.name());
     let heading = lang.text("앱을 시작할 수 없음");
-    let body = match startup_log_path() {
-        Some(log_path) => format!("{heading}\n\n{err}\n\n{}", log_path.display()),
-        None => format!("{heading}\n\n{err}"),
-    };
+    let log_path = logger::log_file_path();
+    let body = format!("{heading}\n\n{err}\n\n{}", log_path.display());
     let text = HSTRING::from(body);
     unsafe {
         let _ = MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR);
     }
 }
 
+#[derive(Default)]
+struct StartupPill {
+    ready: bool,
+    pending_bring_front: bool,
+}
+
+impl StartupPill {
+    fn request(&mut self) -> bool {
+        self.pending_bring_front = !self.ready;
+        self.ready
+    }
+
+    fn mark_ready(&mut self) -> bool {
+        self.ready = true;
+        std::mem::take(&mut self.pending_bring_front)
+    }
+}
+
+fn bring_front(app: &tauri::AppHandle) {
+    if let Err(e) = windows::bring_pill_front(app) {
+        log::warn!("single-instance bring front: {e}");
+    }
+}
+
 pub fn run() {
     logger::init();
+    let startup = std::sync::Arc::new(parking_lot::Mutex::new(StartupPill::default()));
+    let requests = startup.clone();
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Err(e) = windows::bring_pill_front(app) {
-                log::warn!("single-instance bring front: {e}");
+        .plugin(tauri_plugin_single_instance::init(move |app, _, _| {
+            if requests.lock().request() {
+                bring_front(app);
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             windows::mark_main_thread();
             let handle = app.handle();
-            let shell = state::Shell::new();
+            let mut settings = settings_store::load();
             if !settings_store::is_read_degraded() {
-                let autostart = shell.session.lock().view.settings.autostart;
-                settings_store::sync_autostart(autostart);
+                settings_store::sync_autostart(&mut settings);
             } else {
                 log::warn!("settings.json read degraded; skipping autostart registry sync");
             }
+            let shell = state::Shell::with_settings(settings);
             let initial_monitors = match windows::monitors(handle) {
                 Ok(list) => list,
                 Err(e) => {
@@ -360,6 +390,9 @@ pub fn run() {
             tray::init(handle)?;
             hotkeys::register(handle, &state::snapshot(handle).settings.hotkeys)?;
             state::publish(handle);
+            if startup.lock().mark_ready() {
+                bring_front(handle);
+            }
             let bg = handle.clone();
             std::thread::spawn(move || {
                 let shell = bg.state::<state::Shell>();
@@ -388,6 +421,9 @@ pub fn run() {
                         {
                             s.view.recovery = Some(item);
                             drop(s);
+                            if let Err(e) = windows::show_pill_auto(&bg) {
+                                log::warn!("recovery pill: {e}");
+                            }
                             state::publish(&bg);
                         }
                     }
@@ -398,8 +434,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::set_settings,
+            commands::reset_save_dir,
+            commands::reset_pill_position,
+            commands::open_logs_dir,
+            commands::get_app_info,
             commands::start_select,
             commands::cancel_select,
+            commands::select_surface,
             commands::confirm_select,
             commands::start_previous,
             commands::toggle_pause,
@@ -420,18 +461,21 @@ pub fn run() {
             commands::pick_save_dir,
             commands::pill_layout,
             commands::pill_edge_folded,
+            commands::show_pill_menu,
+            commands::pill_popover,
+            commands::popover_layout,
             commands::pill_input_focus,
             commands::pill_tray_hide,
             commands::hud_layout,
             commands::mic_meter,
-            commands::pause_hotkeys,
-            commands::quit
+            commands::pause_hotkeys
         ])
         .build(tauri::generate_context!());
     match app {
         Ok(app) => {
             app.run(|app, event| {
                 if let tauri::RunEvent::Exit = event {
+                    windows::cleanup_for_exit(app);
                     if let Some(shell) = app.try_state::<state::Shell>() {
                         if let Some(rec) = shell.session.lock().recording.take() {
                             let _ = rec.stop();
@@ -454,7 +498,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cleanup_dirs_recursively_removes_caches_and_orphan_temps_only() {
+    fn startup_coalesces_early_requests_and_forwards_later_ones() {
+        let mut startup = StartupPill::default();
+        assert!(!startup.request());
+        assert!(!startup.request());
+        assert!(startup.mark_ready());
+        assert!(!startup.mark_ready());
+        assert!(startup.request());
+        assert!(!StartupPill::default().mark_ready());
+    }
+
+    #[test]
+    fn cleanup_dirs_recursively_removes_caches_and_honors_purge_settings_while_preserving_videos() {
         let base = std::env::temp_dir().join(format!(
             "noknok-uninstall-cleanup-test-{}",
             std::process::id()
@@ -462,6 +517,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let local = base.join("local");
         let roaming = base.join("roaming");
+        let videos_noknok = base.join("Videos").join("Noknok");
+        std::fs::create_dir_all(&videos_noknok).unwrap();
+        let saved_clip = videos_noknok.join("Noknok 2026-12-21 10-00-00.mp4");
+        std::fs::write(&saved_clip, b"precious-video").unwrap();
 
         let app_local = local.join("win.shrimpdev.noknok");
         std::fs::create_dir_all(app_local.join("last").join("42")).unwrap();
@@ -509,7 +568,8 @@ mod tests {
         std::fs::write(app_roaming.join("settings.1234.1.tmp"), b"tmp2").unwrap();
         std::fs::write(app_roaming.join(".noknok-mig-abc.json"), b"mig").unwrap();
 
-        cleanup_dirs(Some(&local), Some(&roaming));
+        // Pass 1: default (purge_settings = false) preserves settings.json & .bak.
+        cleanup_dirs(Some(&local), Some(&roaming), false);
 
         assert!(!app_local.exists());
         assert!(!legacy_local.exists());
@@ -518,6 +578,12 @@ mod tests {
         assert!(!app_roaming.join("settings.tmp").exists());
         assert!(!app_roaming.join("settings.1234.1.tmp").exists());
         assert!(!app_roaming.join(".noknok-mig-abc.json").exists());
+        assert!(saved_clip.exists());
+
+        // Pass 2: purge_settings = true deletes settings.json, .bak, and empty dir, never Videos\Noknok.
+        cleanup_dirs(Some(&local), Some(&roaming), true);
+        assert!(!app_roaming.exists());
+        assert!(saved_clip.exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -544,9 +610,11 @@ mod tests {
 
         let victim_rec_file = victim_recovery.join("important.dat");
         let victim_nested_file = victim_nested.join("keep.dat");
+        let victim_roaming_settings = victim_roaming.join("settings.json");
         let victim_roaming_tmp = victim_roaming.join("settings.tmp");
         std::fs::write(&victim_rec_file, b"system-recovery").unwrap();
         std::fs::write(&victim_nested_file, b"nested-victim").unwrap();
+        std::fs::write(&victim_roaming_settings, b"victim-settings").unwrap();
         std::fs::write(&victim_roaming_tmp, b"roaming-victim").unwrap();
 
         let make_junction = |link: &std::path::Path, target: &std::path::Path| {
@@ -580,14 +648,21 @@ mod tests {
         safe_remove_dir_tree(&app_local.join("recovery"), &local_final);
         assert!(victim_rec_file.exists());
         assert!(!safe_delete_verified(
+            &app_roaming.join("settings.json"),
+            &roaming_final,
+            false
+        ));
+        assert!(victim_roaming_settings.exists());
+        assert!(!safe_delete_verified(
             &app_roaming.join("settings.tmp"),
             &roaming_final,
             false
         ));
         assert!(victim_roaming_tmp.exists());
 
-        cleanup_dirs(Some(&local), Some(&roaming));
+        cleanup_dirs(Some(&local), Some(&roaming), true);
         assert!(victim_rec_file.exists());
+        assert!(victim_roaming_settings.exists());
         assert!(victim_roaming_tmp.exists());
 
         // 2. Real app_local with a nested junction inside `recovery` must never traverse or wipe target.
@@ -600,7 +675,7 @@ mod tests {
         let nested_junc = real_rec.join("escape");
         make_junction(&nested_junc, &victim_nested);
 
-        cleanup_dirs(Some(&local), Some(&roaming));
+        cleanup_dirs(Some(&local), Some(&roaming), false);
         assert!(!legit_file.exists());
         assert!(victim_nested_file.exists());
 

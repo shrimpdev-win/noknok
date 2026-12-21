@@ -99,7 +99,7 @@ impl Language {
 
     pub fn title(self, label: &str) -> &'static str {
         self.text(match label {
-            "pill" => "녹녹 · 녹화",
+            "pill" | "popover" => "녹녹 · 녹화",
             "settings" => "녹녹 · 설정",
             "trim" => "녹녹 · 다듬기",
             label if label.starts_with("frame-") => "녹녹 · 녹화 영역",
@@ -187,6 +187,10 @@ pub fn display_shortcuts(raw: &str) -> String {
 #[rustfmt::skip]
 const MESSAGES: &[[&str; 4]] = &[
     ["녹녹", "Noknok", "Noknok", "Noknok"],
+    ["화면 구성이 바뀌어 다시 선택해 주세요", "Display layout changed; please select again", "画面構成が変わったため、もう一度選択してください", "显示布局已更改，请重新选择"],
+    ["캡처 화면 크기가 달라 녹화를 중단함", "Capture size changed; recording stopped", "キャプチャサイズが変わったため録画を停止しました", "捕获尺寸已变化，已停止录制"],
+    ["모니터 경계를 넘어 조정 모드로 전환됨", "Switched to adjustment mode after crossing a monitor boundary", "モニターの境界を越えたため調整モードに切り替えました", "已跨越显示器边界，切换到调整模式"],
+    ["알약 열기", "Show bar", "バーを表示", "显示工具栏"],
     ["녹녹 · 녹화", "Noknok · Record", "Noknok · 録画", "Noknok · 录制"],
     ["녹녹 · 설정", "Noknok · Settings", "Noknok · 設定", "Noknok · 设置"],
     ["녹녹 · 다듬기", "Noknok · Trim", "Noknok · トリミング", "Noknok · 修剪"],
@@ -206,6 +210,16 @@ const MESSAGES: &[[&str; 4]] = &[
     ["저장 폴더 선택", "Choose save folder", "保存先を選択", "选择保存文件夹"],
     ["설정…", "Settings…", "設定…", "设置…"],
     ["끝내기", "Quit", "終了", "退出"],
+    ["알약 크기", "Pill size", "ピルのサイズ", "悬浮条大小"],
+    ["초소형", "Tiny", "極小", "超小"],
+    ["작게", "Small", "小", "小"],
+    ["보통", "Normal", "標準", "标准"],
+    ["크게", "Large", "大", "大"],
+    ["더 작게", "Smaller", "小さく", "缩小"],
+    ["더 크게", "Larger", "大きく", "放大"],
+    ["로그 폴더를 열 수 없음", "Can’t open the logs folder", "ログフォルダーを開けません", "无法打开日志文件夹"],
+    ["패널 창 초기화 실패", "Can’t initialize panel window", "パネルウィンドウを初期化できません", "无法初始化面板窗口"],
+    ["설정 파일을 읽을 수 없어 기본값으로 실행합니다", "Can’t read settings file; using defaults", "設定ファイルを読み込めないため既定値で実行します", "无法读取设置文件，将使用默认设置"],
     ["끌어 놓기 중단", "Drag and drop interrupted", "ドラッグ＆ドロップが中断されました", "拖放已中断"],
     ["녹화 대상 없음", "No recording target selected", "録画対象が未選択です", "未选择录制目标"],
     ["녹화 설정 없음", "Recording settings unavailable", "録画設定がありません", "录制设置不可用"],

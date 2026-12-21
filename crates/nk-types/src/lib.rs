@@ -3,8 +3,30 @@
 //! All structs serialize as camelCase JSON. All coordinates are PHYSICAL pixels in
 //! virtual-screen space (the same space as GetCursorPos / GetWindowRect with per-monitor DPI v2).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
+
+/// The pill bar can be made smaller or larger by the user: 65% to 125% of its 42px-tall design
+/// size, stored with two decimals. The same limits live in `ui/shared/scale.js`.
+pub const PILL_SCALE_MIN: f64 = 0.65;
+pub const PILL_SCALE_MAX: f64 = 1.25;
+pub const PILL_SCALE_DEFAULT: f64 = 1.0;
+/// One notch of the mouse wheel, of the `-` / `+` buttons, and of the menu's smaller / larger.
+pub const PILL_SCALE_STEP: f64 = 0.05;
+
+/// A usable pill scale: inside the range and rounded to two decimals. Anything non-finite falls
+/// back to 100%.
+pub fn normalize_pill_scale(value: f64) -> f64 {
+    if !value.is_finite() {
+        return PILL_SCALE_DEFAULT;
+    }
+    (value.clamp(PILL_SCALE_MIN, PILL_SCALE_MAX) * 100.0).round() / 100.0
+}
+
+/// `steps` notches smaller (negative) or larger, staying inside the range.
+pub fn step_pill_scale(current: f64, steps: i32) -> f64 {
+    normalize_pill_scale(normalize_pill_scale(current) + f64::from(steps) * PILL_SCALE_STEP)
+}
 
 /// Integer rectangle in physical pixels (virtual-screen coordinates).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -26,6 +48,54 @@ pub struct MonitorInfo {
     /// 1.0, 1.25, 1.5, 2.0 ...
     pub scale: f64,
     pub primary: bool,
+}
+
+/// Physical client and work-area dimensions after a layout request.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutFeedback {
+    pub width: u32,
+    pub height: u32,
+    /// The monitor's DPI scale. The bar's own zoom is `pill_scale`.
+    pub scale: f64,
+    /// The zoom the bar's WebView has now. `window.devicePixelRatio` there is `scale * pill_scale`.
+    pub pill_scale: f64,
+    pub work_width: u32,
+    pub work_height: u32,
+    pub applied: bool,
+}
+
+impl Default for LayoutFeedback {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            scale: 1.0,
+            pill_scale: PILL_SCALE_DEFAULT,
+            work_width: 0,
+            work_height: 0,
+            applied: false,
+        }
+    }
+}
+
+/// Native edge-fold transition result returned by `pill_edge_folded`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgeFoldResult {
+    pub folded: bool,
+    pub gen: u64,
+}
+
+/// Physical bounds of one selection overlay and the display it belongs to.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectSurface {
+    pub monitor_id: String,
+    pub epoch: u64,
+    pub client_rect: Rect,
+    pub monitor_rect: Rect,
+    pub scale: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,11 +147,20 @@ pub enum HideMode {
     None,
     /// No pill; tray icon only.
     Tray,
-    /// Pill docked to a screen edge, 5px strip, slides out within 32px.
+    /// Pill hides into a slim tab while resting against the left, right, or top edge of a monitor.
     Edge,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A screen edge the pill bar can be docked to in edge mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeSide {
+    Left,
+    Right,
+    Top,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Hotkeys {
     /// Region/window select, also stops while recording. Default "Alt+Shift+R".
@@ -137,6 +216,16 @@ pub struct Settings {
     pub previous: Option<Target>,
     /// Pill position (physical px), None = bottom-right of primary work area.
     pub pill_pos: Option<(i32, i32)>,
+    /// Edge mode: the screen edge the pill is docked to; None = it floats at `pill_pos`.
+    #[serde(default)]
+    pub pill_dock: Option<EdgeSide>,
+    /// Size of the pill bar: 0.65..=1.25 (default 1.0). Only the bar is scaled; the popover and
+    /// settings window stay at 100%.
+    #[serde(
+        default = "default_pill_scale",
+        deserialize_with = "deserialize_pill_scale"
+    )]
+    pub pill_scale: f64,
 }
 
 impl Default for Settings {
@@ -163,6 +252,8 @@ impl Default for Settings {
             excluded_hint_count: 0,
             previous: None,
             pill_pos: None,
+            pill_dock: None,
+            pill_scale: default_pill_scale(),
         }
     }
 }
@@ -280,6 +371,8 @@ pub struct AppSnapshot {
     /// true while the "녹화에 안 찍힘" tag should be shown on the HUD.
     pub show_excluded_hint: bool,
     pub monitors: Vec<MonitorInfo>,
+    #[serde(default)]
+    pub display_epoch: u64,
     /// Hotkeys that failed to register (conflict with another app).
     pub hotkey_conflicts: Vec<String>,
     /// Backend-resolved active language ("ko" | "en" | "ja" | "zh") for SSOT UI sync.
@@ -329,10 +422,29 @@ pub struct AppError {
     pub scope: Option<String>,
 }
 
+/// Application version and local storage paths returned by `get_app_info`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub version: String,
+    pub logs_dir: String,
+    pub default_save_dir: String,
+}
+
 pub type AppResult<T> = Result<T, String>;
 
 fn default_language() -> String {
     "system".into()
+}
+
+fn default_pill_scale() -> f64 {
+    PILL_SCALE_DEFAULT
+}
+
+/// `null` is what a non-finite number becomes in JSON: it reads back as 100% instead of making
+/// the whole settings file unreadable.
+fn deserialize_pill_scale<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or(PILL_SCALE_DEFAULT))
 }
 
 #[cfg(test)]
@@ -346,5 +458,70 @@ mod tests {
         assert_eq!(keys.previous, "");
         assert_eq!(keys.fullscreen, "");
         assert_eq!(keys.pause, "Alt+Shift+P");
+    }
+
+    #[test]
+    fn pill_scale_is_clamped_to_its_range_and_rounded_to_two_decimals() {
+        assert_eq!(Settings::default().pill_scale, 1.0);
+        assert_eq!(Settings::default().pill_dock, None);
+        for (raw, expected) in [
+            (1.0, 1.0),
+            (0.65, 0.65),
+            (1.25, 1.25),
+            (0.1, 0.65),
+            (-3.0, 0.65),
+            (0.649, 0.65),
+            (9.0, 1.25),
+            (1.251, 1.25),
+            (0.8449, 0.84),
+            (0.845_1, 0.85),
+            (0.700_000_000_1, 0.7),
+            (f64::NAN, 1.0),
+            (f64::INFINITY, 1.0),
+            (f64::NEG_INFINITY, 1.0),
+        ] {
+            assert_eq!(normalize_pill_scale(raw), expected, "normalize({raw})");
+        }
+    }
+
+    #[test]
+    fn pill_scale_steps_by_five_percent_and_stops_at_both_ends() {
+        assert_eq!(step_pill_scale(1.0, -1), 0.95);
+        assert_eq!(step_pill_scale(1.0, 1), 1.05);
+        assert_eq!(step_pill_scale(0.7, -1), 0.65);
+        assert_eq!(step_pill_scale(0.65, -1), 0.65);
+        assert_eq!(step_pill_scale(0.68, -1), 0.65);
+        assert_eq!(step_pill_scale(1.2, 1), 1.25);
+        assert_eq!(step_pill_scale(1.25, 1), 1.25);
+        assert_eq!(step_pill_scale(1.23, 1), 1.25);
+        assert_eq!(step_pill_scale(f64::NAN, 1), 1.05);
+        let mut scale = 1.0;
+        for _ in 0..7 {
+            scale = step_pill_scale(scale, -1);
+        }
+        assert_eq!(scale, 0.65);
+        for _ in 0..7 {
+            scale = step_pill_scale(scale, 1);
+        }
+        assert_eq!(scale, 1.0);
+        for _ in 0..5 {
+            scale = step_pill_scale(scale, 1);
+        }
+        assert_eq!(scale, 1.25);
+    }
+
+    #[test]
+    fn defaults_for_settings_and_layout_feedback_use_normal_pill_scale() {
+        let settings = Settings::default();
+        assert_eq!(settings.pill_scale, PILL_SCALE_DEFAULT);
+        assert_eq!(settings.pill_dock, None);
+        assert_eq!(settings.pill_pos, None);
+
+        let feedback = LayoutFeedback::default();
+        assert_eq!(feedback.pill_scale, PILL_SCALE_DEFAULT);
+        assert!(!feedback.applied);
+
+        assert_ne!(EdgeSide::Left, EdgeSide::Right);
+        assert_ne!(EdgeSide::Right, EdgeSide::Top);
     }
 }

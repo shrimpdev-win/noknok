@@ -4,6 +4,8 @@ target/
 dist/
 output/
 src-tauri/gen/
+/installer/target/
+/installer/payload/
 
 # Editor & OS files
 .vscode/

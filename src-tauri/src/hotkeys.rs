@@ -185,7 +185,7 @@ fn register_locked(
     let shell = app.state::<Shell>();
     let mut session = shell.session.lock();
     session.view.hotkey_conflicts = conflicts.clone();
-    let ready = session.pill_ready;
+    let ready = session.notices_ready;
     let need_escape = !session.hotkeys_paused
         && matches!(session.view.phase, Phase::Selecting | Phase::Countdown);
     let need_pause =

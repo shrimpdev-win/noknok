@@ -1,11 +1,11 @@
 use crate::{
-    hotkeys, native, output, recording, settings_store,
+    hotkeys, logger, native, output, recording, settings_store,
     state::{self, Shell},
     windows,
 };
 use nk_output::files;
 use nk_types::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager};
@@ -13,6 +13,40 @@ use tauri_plugin_dialog::DialogExt;
 
 fn language(app: &AppHandle) -> crate::i18n::Language {
     crate::i18n::Language::resolve(&app.state::<Shell>().session.lock().view.settings.language)
+}
+
+fn matches_window(label: &str, pattern: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => label.starts_with(prefix),
+        None => label == pattern,
+    }
+}
+
+/// Overlay and panel commands only make sense from the windows that own them.
+fn only(window: &tauri::WebviewWindow, labels: &[&str]) -> AppResult<()> {
+    let label = window.label();
+    if labels.iter().any(|pattern| matches_window(label, pattern)) {
+        Ok(())
+    } else {
+        Err("작업 처리 실패".into())
+    }
+}
+
+fn open_save_folder(app: &AppHandle) -> AppResult<()> {
+    let v = state::snapshot(app);
+    let p = match &v.settings.save_dir {
+        Some(dir) => dir.clone(),
+        None => files::default_save_dir_path(
+            crate::i18n::Language::resolve(&v.settings.language).name(),
+        ),
+    };
+    let valid = files::validate_save_dir(&p)?;
+    if v.settings.save_dir.is_none() {
+        if let Err(e) = std::fs::create_dir_all(&valid) {
+            log::warn!("default save dir create: {e}");
+        }
+    }
+    files::open_folder(&valid)
 }
 
 async fn blocking<T: Send + 'static>(
@@ -57,8 +91,31 @@ command!(start_previous, recording::previous, "capture");
 command!(toggle_pause, recording::pause, "capture");
 command!(stop_recording, recording::stop, "capture");
 command!(cancel_recording, recording::cancel, "capture");
-command!(recovery_discard, output::discard, "other");
-command!(pill_tray_hide, windows::tray_hide_pill, "other");
+
+#[tauri::command]
+pub async fn recovery_discard(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<()> {
+    blocking(language(&app), move || {
+        action(&app, "other", |a| {
+            only(&window, &["popover"])?;
+            output::discard(a)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pill_tray_hide(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    reason_token: Option<u64>,
+) -> AppResult<()> {
+    blocking(language(&app), move || {
+        only(&window, &["pill"])
+            .and_then(|()| windows::tray_hide_pill(&app, reason_token))
+            .map_err(|e| state::error(&app, "other", e))
+    })
+    .await
+}
 
 #[tauri::command]
 pub async fn get_state(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<AppSnapshot> {
@@ -67,19 +124,31 @@ pub async fn get_state(app: AppHandle, window: tauri::WebviewWindow) -> AppResul
         let shell = app.state::<Shell>();
         let (first, mut view) = {
             let mut session = shell.session.lock();
-            let first = label == "pill" && !session.pill_ready;
-            session.pill_ready |= first;
+            // Notices are drawn by the popover page, so startup notices wait for it.
+            let first = label == "popover" && !session.notices_ready;
+            session.notices_ready |= first;
             (first, session.view.clone())
         };
         state::sync_derived(&mut view);
+        match label.as_str() {
+            "pill" => windows::sync_pill_view(&app),
+            "popover" => windows::popover_loaded(&app),
+            _ => {}
+        }
         if first && !view.hotkey_conflicts.is_empty() {
             state::error(
                 &app,
                 "hotkey",
                 format!("단축키 충돌 · {}", view.hotkey_conflicts.join(", ")),
             );
+        } else if first && settings_store::is_read_degraded() {
+            state::error(
+                &app,
+                "other",
+                "설정 파일을 읽을 수 없어 기본값으로 실행합니다",
+            );
         }
-        view
+        Ok(view)
     })
     .await
     .map_err(|e| {
@@ -87,18 +156,30 @@ pub async fn get_state(app: AppHandle, window: tauri::WebviewWindow) -> AppResul
         crate::i18n::Language::resolve("system")
             .text("작업 처리 실패")
             .to_string()
-    })
+    })?
 }
 #[tauri::command]
 pub fn window_at(x: i32, y: i32) -> Option<WindowHit> {
     native::window_at_point(x, y)
 }
 #[tauri::command]
-pub async fn confirm_select(app: AppHandle, target: Target) -> AppResult<()> {
+pub async fn select_surface(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> AppResult<SelectSurface> {
+    let lang = language(&app);
+    blocking(lang, move || {
+        windows::select_surface(&app, window).map_err(|e| lang.error("capture", &e))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn confirm_select(app: AppHandle, target: Target, epoch: Option<u64>) -> AppResult<()> {
     blocking(language(&app), move || {
         let shell = app.state::<Shell>();
         let _guard = shell.actions.lock();
-        recording::prepare(&app, target, false).map_err(|e| {
+        recording::prepare_at_epoch(&app, target, false, epoch).map_err(|e| {
             let scope = matches!(
                 shell.session.lock().view.phase,
                 Phase::Selecting | Phase::Countdown
@@ -110,67 +191,6 @@ pub async fn confirm_select(app: AppHandle, target: Target) -> AppResult<()> {
     .await
 }
 
-const ALLOWED_SETTINGS_KEYS: &[&str] = &[
-    "format",
-    "targetBytes",
-    "gifFps",
-    "mp4Fps",
-    "cursor",
-    "clickHighlight",
-    "mic",
-    "systemAudio",
-    "autoCopy",
-    "halfSize",
-    "countdown",
-    "saveDir",
-    "hideMode",
-    "alwaysOnTop",
-    "autostart",
-    "theme",
-    "language",
-    "hotkeys",
-];
-const ALLOWED_HOTKEY_KEYS: &[&str] = &["select", "previous", "fullscreen", "pause"];
-
-fn merge(obj: &mut Value, patch: &Value, allow_save_dir_path: bool) -> AppResult<()> {
-    let Some(dst) = obj.as_object_mut() else {
-        return Err("설정 형식 오류".into());
-    };
-    let Some(src) = patch.as_object() else {
-        return Err("설정 형식 오류".into());
-    };
-    for (k, v) in src {
-        if !ALLOWED_SETTINGS_KEYS.contains(&k.as_str()) {
-            return Err("설정 값 오류".into());
-        }
-        if k == "saveDir" && !allow_save_dir_path && !v.is_null() {
-            return Err("설정 값 오류".into());
-        }
-        if k == "hotkeys" {
-            let Some(hk_patch) = v.as_object() else {
-                return Err("설정 값 오류".into());
-            };
-            let Some(hk_dst) = dst.get_mut("hotkeys").and_then(Value::as_object_mut) else {
-                return Err("설정 형식 오류".into());
-            };
-            for (hk, hv) in hk_patch {
-                let Some(s) = hv.as_str() else {
-                    return Err("설정 값 오류".into());
-                };
-                if !ALLOWED_HOTKEY_KEYS.contains(&hk.as_str()) {
-                    return Err("설정 값 오류".into());
-                }
-                hk_dst.insert(hk.clone(), Value::String(s.trim().to_owned()));
-            }
-            continue;
-        }
-        if let Some(slot) = dst.get_mut(k) {
-            *slot = v.clone();
-        }
-    }
-    Ok(())
-}
-
 fn update_window_titles(app: &AppHandle, language: &str) {
     let lang = crate::i18n::Language::resolve(language);
     for (label, window) in app.webview_windows() {
@@ -180,43 +200,69 @@ fn update_window_titles(app: &AppHandle, language: &str) {
     }
 }
 
+fn overlay_settings_changed(a: &Settings, b: &Settings) -> bool {
+    a.hide_mode != b.hide_mode
+        || a.always_on_top != b.always_on_top
+        || a.pill_pos != b.pill_pos
+        || a.pill_dock != b.pill_dock
+        || (a.pill_scale - b.pill_scale).abs() > f64::EPSILON
+        || a.theme != b.theme
+}
+
+fn merge_live_anchor(
+    target: &mut Settings,
+    live: &Settings,
+    pill_pos_patched: bool,
+    pill_dock_patched: bool,
+) {
+    if !pill_pos_patched {
+        target.pill_pos = live.pill_pos;
+    }
+    if !pill_dock_patched && target.hide_mode == HideMode::Edge {
+        target.pill_dock = live.pill_dock;
+    }
+}
+
 fn rollback_settings(
     app: &AppHandle,
     old: &Settings,
     new: &Settings,
     hotkeys_patched: bool,
-    edge_applied: bool,
+    pill_pos_patched: bool,
+    pill_dock_patched: bool,
 ) {
     if old.autostart != new.autostart {
         let _ = settings_store::autostart(old.autostart);
     }
-    {
+    let restored = {
         let shell = app.state::<Shell>();
         let mut s = shell.session.lock();
         let mut restored = old.clone();
-        restored.pill_pos = s.view.settings.pill_pos;
-        s.view.settings = restored;
+        merge_live_anchor(
+            &mut restored,
+            &s.view.settings,
+            pill_pos_patched,
+            pill_dock_patched,
+        );
+        s.view.settings = restored.clone();
         if s.recording_settings.is_none() {
-            s.view.effective_format = state::format(old);
+            s.view.effective_format = state::format(&restored);
         }
         state::sync_derived(&mut s.view);
-    }
+        restored
+    };
     let _ =
         settings_store::save_latest(|| app.state::<Shell>().session.lock().view.settings.clone());
     if old.language != new.language {
-        update_window_titles(app, &old.language);
+        update_window_titles(app, &restored.language);
     }
     if hotkeys_patched {
-        let _ = hotkeys::register(app, &old.hotkeys);
+        let _ = hotkeys::register(app, &restored.hotkeys);
     }
-    if old.always_on_top != new.always_on_top {
-        let _ = windows::set_pill_always_on_top(app, old.always_on_top);
-    }
-    if edge_applied {
-        let _ = windows::edge_mode(app, old.hide_mode == HideMode::Edge);
-    }
-    if old.hide_mode != new.hide_mode {
-        let _ = windows::pill_visibility(app);
+    if overlay_settings_changed(new, &restored) {
+        let from = new.clone();
+        let to = restored;
+        let _ = windows::on_gui(app, move |a| windows::settings_changed(a, &from, &to));
     }
     state::publish(app);
 }
@@ -226,30 +272,18 @@ fn update(app: &AppHandle, patch: Value, allow_save_dir_path: bool) -> AppResult
         return Err("설정 형식 오류".into());
     }
     let hotkeys_patched = patch.get("hotkeys").is_some();
+    let pill_pos_patched = patch.get("pillPos").is_some();
+    let pill_dock_patched = patch.get("pillDock").is_some();
     let shell = app.state::<Shell>();
     let old = shell.session.lock().view.settings.clone();
-    let mut json = serde_json::to_value(&old).map_err(|e| e.to_string())?;
-    merge(&mut json, &patch, allow_save_dir_path)?;
-    let new: Settings = serde_json::from_value(json).map_err(|_| "설정 값 오류")?;
-    if ![10, 15, 24].contains(&new.gif_fps)
-        || ![30, 60].contains(&new.mp4_fps)
-        || new
-            .target_bytes
-            .is_some_and(|b| b == 0 || b > settings_store::MAX_TARGET_BYTES)
-        || !["system", "ko", "en", "ja", "zh"].contains(&new.language.as_str())
-        || !["light", "dark", "system"].contains(&new.theme.as_str())
-    {
-        return Err("설정 값 범위 오류".into());
-    }
-    if hotkeys_patched {
-        hotkeys::validate(&new.hotkeys)?;
-    }
+    let new = settings_store::patch(&old, patch, allow_save_dir_path)?;
     if old.autostart != new.autostart {
         settings_store::autostart(new.autostart)?;
     }
     if let Err(e) = settings_store::save_latest_explicit(|| {
         let mut to_save = new.clone();
-        to_save.pill_pos = shell.session.lock().view.settings.pill_pos;
+        let live = shell.session.lock().view.settings.clone();
+        merge_live_anchor(&mut to_save, &live, pill_pos_patched, pill_dock_patched);
         to_save
     }) {
         if old.autostart != new.autostart {
@@ -257,44 +291,53 @@ fn update(app: &AppHandle, patch: Value, allow_save_dir_path: bool) -> AppResult
         }
         return Err(e);
     }
-    {
+    let committed = {
         let mut s = shell.session.lock();
         let mut committed = new.clone();
-        committed.pill_pos = s.view.settings.pill_pos;
-        s.view.settings = committed;
+        merge_live_anchor(
+            &mut committed,
+            &s.view.settings,
+            pill_pos_patched,
+            pill_dock_patched,
+        );
+        s.view.settings = committed.clone();
         if s.recording_settings.is_none() {
-            s.view.effective_format = state::format(&new);
+            s.view.effective_format = state::format(&committed);
         }
         state::sync_derived(&mut s.view);
         if hotkeys_patched {
             s.hotkeys_paused = false;
         }
-    }
-    if old.language != new.language {
-        update_window_titles(app, &new.language);
+        committed
+    };
+    if old.language != committed.language {
+        update_window_titles(app, &committed.language);
     }
     if hotkeys_patched {
-        if let Err(e) = hotkeys::register(app, &new.hotkeys) {
-            rollback_settings(app, &old, &new, true, false);
+        if let Err(e) = hotkeys::register(app, &committed.hotkeys) {
+            rollback_settings(
+                app,
+                &old,
+                &committed,
+                true,
+                pill_pos_patched,
+                pill_dock_patched,
+            );
             return Err(e);
         }
     }
-    if old.always_on_top != new.always_on_top {
-        if let Err(e) = windows::set_pill_always_on_top(app, new.always_on_top) {
-            rollback_settings(app, &old, &new, hotkeys_patched, false);
-            return Err(e);
-        }
-    }
-    if old.hide_mode != new.hide_mode {
-        let touches_edge = old.hide_mode == HideMode::Edge || new.hide_mode == HideMode::Edge;
-        if touches_edge {
-            if let Err(e) = windows::edge_mode(app, new.hide_mode == HideMode::Edge) {
-                rollback_settings(app, &old, &new, hotkeys_patched, false);
-                return Err(e);
-            }
-        }
-        if let Err(e) = windows::pill_visibility(app) {
-            rollback_settings(app, &old, &new, hotkeys_patched, touches_edge);
+    if overlay_settings_changed(&old, &committed) {
+        let from = old.clone();
+        let to = committed.clone();
+        if let Err(e) = windows::on_gui(app, move |a| windows::settings_changed(a, &from, &to)) {
+            rollback_settings(
+                app,
+                &old,
+                &committed,
+                hotkeys_patched,
+                pill_pos_patched,
+                pill_dock_patched,
+            );
             return Err(e);
         }
     }
@@ -309,7 +352,8 @@ pub async fn set_settings(
 ) -> AppResult<AppSnapshot> {
     let scope = match window.label() {
         "settings" => Some("settings"),
-        "pill" => Some("pill"),
+        "pill" | "popover" => Some("pill"),
+        label if label.starts_with("select-") => Some("select"),
         _ => None,
     };
     let code = if patch.get("hotkeys").is_some() {
@@ -318,9 +362,69 @@ pub async fn set_settings(
         "other"
     };
     blocking(language(&app), move || {
-        action_in(&app, scope, code, |a| update(a, patch, false))
+        action_in(&app, scope, code, |a| {
+            only(&window, &["pill", "popover", "settings", "select-*"])?;
+            update(a, patch, false)
+        })
     })
     .await
+}
+#[tauri::command]
+pub async fn reset_save_dir(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> AppResult<AppSnapshot> {
+    blocking(language(&app), move || {
+        action_in(&app, Some("settings"), "save-dir", |a| {
+            only(&window, &["settings"])?;
+            update(a, json!({ "saveDir": null }), false)
+        })
+    })
+    .await
+}
+#[tauri::command]
+pub async fn reset_pill_position(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> AppResult<AppSnapshot> {
+    blocking(language(&app), move || {
+        action_in(&app, Some("settings"), "other", |a| {
+            only(&window, &["settings"])?;
+            // Back at its usual place, which is not an edge: it is no longer docked either.
+            let snap = update(a, json!({"pillPos": null, "pillDock": null}), false)?;
+            let _ = windows::on_gui(a, windows::restore_position);
+            Ok(snap)
+        })
+    })
+    .await
+}
+#[tauri::command]
+pub async fn open_logs_dir(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<()> {
+    blocking(language(&app), move || {
+        action_in(&app, Some("settings"), "other", |_a| {
+            only(&window, &["settings"])?;
+            let dir = logger::logs_dir();
+            std::fs::create_dir_all(&dir).map_err(|e| {
+                log::warn!("create logs dir failed ({}): {e}", dir.display());
+                "로그 폴더를 열 수 없음".to_string()
+            })?;
+            files::open_folder(&dir)
+        })
+    })
+    .await
+}
+#[tauri::command]
+pub fn get_app_info(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<AppInfo> {
+    only(&window, &["settings"])
+        .map_err(|e| state::error_in(&app, Some("settings"), "other", e))?;
+    let lang = language(&app);
+    Ok(AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        logs_dir: logger::logs_dir().to_string_lossy().into_owned(),
+        default_save_dir: files::default_save_dir_path(lang.name())
+            .to_string_lossy()
+            .into_owned(),
+    })
 }
 #[tauri::command]
 pub async fn pause_hotkeys(app: AppHandle, paused: bool) -> AppResult<()> {
@@ -334,52 +438,137 @@ pub async fn pause_hotkeys(app: AppHandle, paused: bool) -> AppResult<()> {
 #[tauri::command]
 pub async fn mic_meter(app: AppHandle, window: tauri::WebviewWindow, on: bool) -> AppResult<()> {
     let label = window.label().to_owned();
+    let scope = label.starts_with("select-").then_some("select");
     blocking(language(&app), move || {
-        action(&app, "mic-missing", |a| recording::meter(a, &label, on))
+        action_in(&app, scope, "mic-missing", |a| {
+            only(&window, &["popover", "select-*"])?;
+            recording::meter(a, &label, on)
+        })
     })
     .await
 }
 #[tauri::command]
-pub async fn pill_layout(app: AppHandle, width: f64, height: f64) -> AppResult<()> {
+pub async fn pill_layout(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    width: f64,
+    height: f64,
+) -> AppResult<LayoutFeedback> {
     blocking(language(&app), move || {
-        action(&app, "other", |a| windows::layout(a, width, height))
+        only(&window, &["pill"])
+            .and_then(|()| windows::on_gui(&app, move |a| windows::layout(a, width, height)))
+            .map_err(|e| state::error(&app, "other", e))
     })
     .await
 }
 #[tauri::command]
-pub async fn pill_edge_folded(app: AppHandle, folded: bool) -> AppResult<Value> {
+pub async fn pill_edge_folded(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    folded: bool,
+) -> AppResult<EdgeFoldResult> {
     blocking(language(&app), move || {
-        action(&app, "other", |a| windows::set_edge_folded(a, folded))
+        only(&window, &["pill"])
+            .and_then(|()| windows::set_edge_folded(&app, folded))
+            .map_err(|e| state::error(&app, "other", e))
+    })
+    .await
+}
+/// Right-click on the bar: a native popup menu (no window resize, no HTML menu).
+#[tauri::command]
+pub async fn show_pill_menu(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<()> {
+    blocking(language(&app), move || {
+        only(&window, &["pill"])
+            .and_then(|()| windows::on_gui(&app, windows::pill_menu))
+            .map_err(|e| state::error(&app, "other", e))
+    })
+    .await
+}
+/// Opens a popover panel ("prefs", "mini", "result", "recovery") or closes it ("").
+#[tauri::command]
+pub async fn pill_popover(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    panel: String,
+    focus: Option<bool>,
+    auto: Option<bool>,
+) -> AppResult<windows::PopoverView> {
+    blocking(language(&app), move || {
+        only(&window, &["pill", "popover"])
+            .and_then(|()| {
+                windows::on_gui(&app, move |a| {
+                    windows::set_popover_panel(
+                        a,
+                        &panel,
+                        focus.unwrap_or(false),
+                        auto.unwrap_or(false),
+                    )
+                })
+            })
+            .map_err(|e| state::error(&app, "other", e))
+    })
+    .await
+}
+/// The popover page reports the size of what it has rendered; the window follows.
+#[tauri::command]
+pub async fn popover_layout(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    width: f64,
+    height: f64,
+    notice: bool,
+) -> AppResult<windows::PopoverView> {
+    blocking(language(&app), move || {
+        only(&window, &["popover"])
+            .and_then(|()| {
+                windows::on_gui(&app, move |a| {
+                    windows::popover_layout(a, width, height, notice)
+                })
+            })
+            .map_err(|e| state::error(&app, "other", e))
+    })
+    .await
+}
+/// A popover control needs the keyboard (`active`) or is done with it.
+#[tauri::command]
+pub async fn pill_input_focus(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    active: bool,
+) -> AppResult<windows::PopoverView> {
+    blocking(language(&app), move || {
+        only(&window, &["popover"])
+            .and_then(|()| windows::on_gui(&app, move |a| windows::popover_input_focus(a, active)))
+            .map_err(|e| state::error(&app, "other", e))
     })
     .await
 }
 #[tauri::command]
-pub async fn pill_input_focus(app: AppHandle, active: bool) -> AppResult<()> {
+pub async fn hud_layout(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    width: f64,
+    height: f64,
+) -> AppResult<LayoutFeedback> {
     blocking(language(&app), move || {
-        action(&app, "other", |a| windows::pill_input_focus(a, active))
-    })
-    .await
-}
-#[tauri::command]
-pub async fn hud_layout(app: AppHandle, width: f64, height: f64) -> AppResult<()> {
-    blocking(language(&app), move || {
-        action(&app, "other", |a| windows::hud_layout(a, width, height))
+        windows::hud_layout(&app, window, width, height)
     })
     .await
 }
 #[tauri::command]
 pub async fn open_settings(app: AppHandle) -> AppResult<()> {
     blocking(language(&app), move || {
-        action(&app, "other", |a| windows::panel(a, "settings"))
+        action(&app, "other", windows::open_settings)
     })
     .await
 }
 #[tauri::command]
-pub async fn open_trim(app: AppHandle) -> AppResult<()> {
+pub async fn open_trim(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<()> {
     blocking(language(&app), move || {
         action(&app, "other", |a| {
+            only(&window, &["popover"])?;
             output::last(a)?;
-            windows::panel(a, "trim")
+            windows::open_trim(a)
         })
     })
     .await
@@ -424,19 +613,18 @@ pub async fn pick_save_dir(
 ) -> AppResult<Option<String>> {
     let scope = match window.label() {
         "settings" => Some("settings"),
-        "pill" => Some("pill"),
+        "pill" | "popover" => Some("pill"),
         _ => None,
     };
     let guard = BusyGuard::acquire(&app, scope, |s| &s.picking_save_dir)?;
     blocking(language(&app), move || {
         let _guard = guard;
         let lang = language(&app);
-        let Some(path) = app
-            .dialog()
-            .file()
-            .set_title(lang.text("저장 폴더 선택"))
-            .blocking_pick_folder()
-        else {
+        let mut picker = app.dialog().file().set_title(lang.text("저장 폴더 선택"));
+        if window.label() == "settings" {
+            picker = picker.set_parent(&window);
+        }
+        let Some(path) = picker.blocking_pick_folder() else {
             return Ok(None);
         };
         let path = path
@@ -444,7 +632,7 @@ pub async fn pick_save_dir(
             .map_err(|_| state::error_in(&app, scope, "save-dir", "저장 폴더 경로 오류"))?;
         let valid = action_in(&app, scope, "save-dir", |a| {
             let valid = files::validate_save_dir(&path)?;
-            update(a, serde_json::json!({"saveDir": &valid}), true)?;
+            update(a, json!({"saveDir": &valid}), true)?;
             Ok(valid)
         })?;
         Ok(Some(valid.to_string_lossy().into_owned()))
@@ -468,18 +656,28 @@ fn validate_clip_file(path: &Path) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn copy_clip(app: AppHandle) -> AppResult<()> {
+pub async fn copy_clip(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<()> {
     blocking(language(&app), move || {
         action(&app, "clipboard", |a| {
-            files::copy_files(&[output::last(a)?.path])
+            only(&window, &["popover"])?;
+            let path = output::last(a)?.path;
+            files::copy_files(std::slice::from_ref(&path))?;
+            // Both overlay pages show the "copied" state, so it lives in the shared snapshot.
+            let shell = a.state::<Shell>();
+            if let Some(clip) = shell.session.lock().view.last_clip.as_mut() {
+                clip.copied |= clip.path == path;
+            }
+            state::publish(a);
+            Ok(())
         })
     })
     .await
 }
 #[tauri::command]
-pub async fn open_clip(app: AppHandle) -> AppResult<()> {
+pub async fn open_clip(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<()> {
     blocking(language(&app), move || {
         action(&app, "other", |a| {
+            only(&window, &["popover"])?;
             let clip = output::last(a)?;
             validate_clip_file(&clip.path)?;
             files::open_default(&clip.path)
@@ -488,14 +686,21 @@ pub async fn open_clip(app: AppHandle) -> AppResult<()> {
     .await
 }
 #[tauri::command]
-pub async fn reveal_clip(app: AppHandle) -> AppResult<()> {
+pub async fn reveal_clip(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<()> {
     blocking(language(&app), move || {
-        action(&app, "other", |a| files::reveal(&output::last(a)?.path))
+        action(&app, "other", |a| {
+            only(&window, &["popover"])?;
+            match state::snapshot(a).last_clip {
+                Some(clip) => files::reveal(&clip.path),
+                None => open_save_folder(a),
+            }
+        })
     })
     .await
 }
 #[tauri::command]
-pub async fn drag_clip(app: AppHandle) -> AppResult<bool> {
+pub async fn drag_clip(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<bool> {
+    only(&window, &["popover"]).map_err(|e| state::error(&app, "other", e))?;
     let guard = BusyGuard::acquire(&app, None, |s| &s.dragging_clip)?;
     let clip = output::last(&app).map_err(|e| state::error(&app, "other", e))?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -512,18 +717,40 @@ pub async fn drag_clip(app: AppHandle) -> AppResult<bool> {
     })
     .await
 }
-#[tauri::command]
-pub fn cancel_export(app: AppHandle) {
-    if let Some(tok) = app
-        .state::<Shell>()
-        .session
-        .lock()
-        .active_export_cancel
-        .clone()
-    {
-        tok.store(true, Ordering::Release);
+pub(crate) fn cancel_trim_export(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let s = shell.session.lock();
+    if can_cancel_export(Some("trim"), s.active_export_kind) {
+        if let Some(tok) = &s.active_export_cancel {
+            tok.store(true, Ordering::Release);
+        }
     }
 }
+#[tauri::command]
+pub fn cancel_export(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    kind: Option<String>,
+) -> AppResult<()> {
+    only(&window, &["pill", "trim"]).map_err(|e| state::error(&app, "other", e))?;
+    let shell = app.state::<Shell>();
+    let s = shell.session.lock();
+    if can_cancel_export(kind.as_deref(), s.active_export_kind) {
+        if let Some(tok) = &s.active_export_cancel {
+            tok.store(true, Ordering::Release);
+        }
+    }
+    Ok(())
+}
+
+fn can_cancel_export(request: Option<&str>, active: Option<state::ExportKind>) -> bool {
+    match request {
+        Some("trim") => active == Some(state::ExportKind::Trim),
+        None | Some("pill") => active.is_some(),
+        _ => false,
+    }
+}
+
 fn localize_cancelled(app: &AppHandle, err: String) -> String {
     if err == nk_output::CANCELLED_ERROR {
         language(app).error("other", nk_output::CANCELLED_ERROR)
@@ -551,14 +778,16 @@ pub async fn trim_clip(
     .await
 }
 #[tauri::command]
-pub async fn save_as_mp4(app: AppHandle) -> AppResult<ClipResult> {
+pub async fn save_as_mp4(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<ClipResult> {
+    only(&window, &["popover"]).map_err(|e| state::error(&app, "other", e))?;
     blocking(language(&app), move || {
         output::export(&app, output::Export::Mp4).map_err(|e| localize_cancelled(&app, e))
     })
     .await
 }
 #[tauri::command]
-pub async fn recovery_open(app: AppHandle) -> AppResult<ClipResult> {
+pub async fn recovery_open(app: AppHandle, window: tauri::WebviewWindow) -> AppResult<ClipResult> {
+    only(&window, &["popover"]).map_err(|e| state::error(&app, "other", e))?;
     blocking(language(&app), move || {
         output::export(&app, output::Export::Recovery).map_err(|e| localize_cancelled(&app, e))
     })
@@ -594,7 +823,6 @@ fn exit(app: &AppHandle) -> AppResult<()> {
     shutdown_app(app);
     Ok(())
 }
-command!(quit, exit, "other");
 
 const DISPATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 const ACTION_TRY_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(80);
@@ -702,25 +930,16 @@ pub fn dispatch(app: &AppHandle, id: &str) {
                 "previous" => recording::previous(a),
                 "fullscreen" => recording::fullscreen(a),
                 "pause" => recording::pause(a),
-                "settings" => windows::panel(a, "settings"),
-                "folder" => {
-                    let p = match &v.settings.save_dir {
-                        Some(dir) => dir.clone(),
-                        None => files::default_save_dir_path(
-                            crate::i18n::Language::resolve(&v.settings.language).name(),
-                        ),
-                    };
-                    let valid = files::validate_save_dir(&p)?;
-                    if v.settings.save_dir.is_none() {
-                        if let Err(e) = std::fs::create_dir_all(&valid) {
-                            log::warn!("default save dir create: {e}");
-                        }
-                    }
-                    files::open_folder(&valid)
-                }
+                "settings" => windows::open_settings(a),
+                "folder" => open_save_folder(a),
                 "toggle-pill" => windows::toggle_pill(a),
+                "show-pill" => windows::bring_pill_front(a),
                 "quit" => exit(a),
-                _ => Ok(()),
+                // The bar's right-click menu: a pill-size preset, or one step smaller or larger.
+                other => match windows::pill_scale_for_menu(other, v.settings.pill_scale) {
+                    Some(scale) => update(a, json!({ "pillScale": scale }), false).map(|_| ()),
+                    None => Ok(()),
+                },
             }
         };
         if is_toggle_action(&id) {
@@ -733,6 +952,31 @@ pub fn dispatch(app: &AppHandle, id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn surface_errors_use_the_requested_locale() {
+        for (locale, expected) in [
+            ("en", "Display layout changed; please select again"),
+            ("ja", "画面構成が変わったため、もう一度選択してください"),
+            ("zh", "显示布局已更改，请重新选择"),
+        ] {
+            let lang = crate::i18n::Language::resolve(locale);
+            assert_eq!(
+                lang.error("capture", "화면 구성이 바뀌어 다시 선택해 주세요"),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn trim_cancellation_is_scoped_to_its_export() {
+        use crate::state::ExportKind::*;
+        for active in [None, Some(Recording), Some(Mp4), Some(Recovery), Some(Trim)] {
+            assert_eq!(
+                super::can_cancel_export(Some("trim"), active),
+                active == Some(Trim)
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -798,5 +1042,53 @@ mod tests {
         let waited = try_run_toggle_action(&actions, &last, "pause", ACTION_TRY_LOCK_TIMEOUT, || 4);
         holder.join().unwrap();
         assert_eq!(waited, Some(4));
+    }
+
+    #[test]
+    fn matches_window_handles_exact_labels_and_prefix_wildcards() {
+        assert!(matches_window("pill", "pill"));
+        assert!(!matches_window("popover", "pill"));
+        assert!(matches_window("select-0", "select-*"));
+        assert!(matches_window("select-display-1", "select-*"));
+        assert!(!matches_window("settings", "select-*"));
+        assert!(!matches_window("select", "select-*"));
+    }
+
+    #[test]
+    fn merge_live_anchor_preserves_unpatched_drag_and_drops_dock_outside_edge() {
+        let live = Settings {
+            hide_mode: HideMode::Edge,
+            pill_pos: Some((1920, 400)),
+            pill_dock: Some(EdgeSide::Right),
+            ..Default::default()
+        };
+
+        let mut unchanged = Settings {
+            hide_mode: HideMode::Edge,
+            pill_scale: 0.85,
+            ..Default::default()
+        };
+        merge_live_anchor(&mut unchanged, &live, false, false);
+        assert_eq!(unchanged.pill_pos, Some((1920, 400)));
+        assert_eq!(unchanged.pill_dock, Some(EdgeSide::Right));
+
+        let mut reset = Settings {
+            hide_mode: HideMode::Edge,
+            pill_pos: None,
+            pill_dock: None,
+            ..Default::default()
+        };
+        merge_live_anchor(&mut reset, &live, true, true);
+        assert_eq!(reset.pill_pos, None);
+        assert_eq!(reset.pill_dock, None);
+
+        let mut left_edge = Settings {
+            hide_mode: HideMode::None,
+            pill_dock: None,
+            ..Default::default()
+        };
+        merge_live_anchor(&mut left_edge, &live, false, false);
+        assert_eq!(left_edge.pill_pos, Some((1920, 400)));
+        assert_eq!(left_edge.pill_dock, None);
     }
 }

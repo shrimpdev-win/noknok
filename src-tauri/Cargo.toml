@@ -1,6 +1,6 @@
 [package]
 name = "noknok"
-version = "0.1.4"
+version = "0.2.0"
 description = "Offline Windows screen recorder for GIF, WebP, and MP4"
 authors = ["shrimpdev <shrimpdev001@gmail.com>"]
 license = "GPL-3.0-only"
@@ -23,6 +23,7 @@ tauri-plugin-dialog = "2"
 nk-types.workspace = true
 nk-rec.workspace = true
 nk-output.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 parking_lot.workspace = true
 log.workspace = true
@@ -30,9 +31,11 @@ windows = { workspace = true, features = [
   "Win32_Globalization",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Registry",
-  "Win32_Security",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }

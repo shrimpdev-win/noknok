@@ -1,4 +1,3 @@
-use crate::settings_store;
 use nk_types::*;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashSet};
@@ -6,7 +5,31 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportKind {
+    Recording,
+    Mp4,
+    Trim,
+    Recovery,
+}
+
+impl ExportKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Recording => "recording",
+            Self::Mp4 => "mp4",
+            Self::Trim => "trim",
+            Self::Recovery => "recovery",
+        }
+    }
+}
+
 pub struct Session {
+    pub capture_blocked: bool,
+    pub recording_epoch: u64,
+    pub capture_warning: Option<String>,
+    pub hud_above_target: bool,
+    pub active_export_kind: Option<ExportKind>,
     pub view: AppSnapshot,
     pub recording: Option<nk_rec::Recording>,
     pub recording_settings: Option<Settings>,
@@ -21,9 +44,11 @@ pub struct Session {
     pub window_gen: u64,
     pub hud_label: Option<String>,
     pub frame_label: Option<String>,
-    pub pill_ready: bool,
+    /// The popover page is listening, so startup notices can be shown.
+    pub notices_ready: bool,
     pub quit_after_save: bool,
     pub selection_layout: Vec<(String, String, Rect)>,
+    pub selection_refresh: Option<u64>,
     pub active_export_cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -59,8 +84,7 @@ pub fn sync_derived(view: &mut AppSnapshot) {
         .into_owned();
 }
 impl Shell {
-    pub fn new() -> Self {
-        let settings = settings_store::load();
+    pub fn with_settings(settings: Settings) -> Self {
         let mut view = AppSnapshot {
             effective_format: format(&settings),
             settings,
@@ -70,6 +94,11 @@ impl Shell {
         sync_derived(&mut view);
         Self {
             session: Mutex::new(Session {
+                capture_blocked: false,
+                recording_epoch: 0,
+                capture_warning: None,
+                hud_above_target: false,
+                active_export_kind: None,
                 view,
                 recording: None,
                 recording_settings: None,
@@ -84,9 +113,10 @@ impl Shell {
                 window_gen: 0,
                 hud_label: None,
                 frame_label: None,
-                pill_ready: false,
+                notices_ready: false,
                 quit_after_save: false,
                 selection_layout: Vec::new(),
+                selection_refresh: None,
                 active_export_cancel: None,
             }),
             actions: Mutex::new(()),
@@ -119,6 +149,10 @@ pub fn publish(app: &AppHandle) {
         if let Err(e) = crate::tray::refresh(app, &view) {
             log::warn!("tray: {e}");
         }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::windows::state_changed(&handle);
+        });
         pause_conflict
     };
     if let Some(key) = pause_conflict {
@@ -202,29 +236,28 @@ pub fn error_in(
 ) -> String {
     let detail = detail.as_ref();
     log::error!("{code}: {detail}");
-    let (language, show_tray_pill) = {
+    let (language, show_notice) = {
         let shell = app.state::<Shell>();
         let s = shell.session.lock();
         (
             s.view.settings.language.clone(),
-            s.view.settings.hide_mode == HideMode::Tray
+            matches!(s.view.settings.hide_mode, HideMode::Tray | HideMode::Edge)
                 && s.view.phase == Phase::Idle
+                && !s.capture_blocked
                 && !s.quit_after_save,
         )
     };
     let payload = make_error_scoped(&language, code, detail, scope);
     let message = payload.message.clone();
     let _ = app.emit("app-error", &payload);
-    if show_tray_pill && !matches!(scope, Some("settings" | "trim" | "recording" | "select")) {
+    if show_notice && !matches!(scope, Some("settings" | "trim" | "recording" | "select")) {
         let panel_visible = ["settings", "trim"].into_iter().any(|label| {
             app.get_webview_window(label)
                 .and_then(|w| w.is_visible().ok())
                 .unwrap_or(false)
         });
         if !panel_visible {
-            if let Ok(w) = crate::windows::pill(app) {
-                let _ = crate::windows::show_pill(&w);
-            }
+            let _ = crate::windows::show_pill_auto(app);
         }
     }
     message
@@ -232,27 +265,48 @@ pub fn error_in(
 pub fn set_idle(app: &AppHandle) {
     set_idle_show_pill(app, false);
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum IdlePill {
+    Keep,
+    Mode,
+    Notice,
+}
+
 pub fn set_idle_show_pill(app: &AppHandle, show_pill: bool) {
+    reset_idle(
+        app,
+        if show_pill {
+            IdlePill::Notice
+        } else {
+            IdlePill::Mode
+        },
+    );
+}
+
+pub(crate) fn reset_idle(app: &AppHandle, pill: IdlePill) {
     let state = app.state::<Shell>();
     let mut s = state.session.lock();
     s.view.phase = Phase::Idle;
+    s.capture_blocked = false;
     s.view.target = None;
     s.view.show_excluded_hint = false;
     s.view.recording_mic = false;
     s.view.recording_warnings.clear();
+    s.capture_warning = None;
     s.view.effective_format = format(&s.view.settings);
     s.recording_settings = None;
     s.raw_path = None;
     s.meter = None;
     s.meter_clients.clear();
-    let tray_mode = s.view.settings.hide_mode == HideMode::Tray;
     drop(s);
     crate::windows::hide_recording(app);
-    if show_pill && tray_mode {
-        if let Err(e) = crate::windows::pill(app).and_then(|w| crate::windows::show_pill(&w)) {
-            error(app, "other", e);
-        }
-    } else if let Err(e) = crate::windows::pill_visibility(app) {
+    let visibility = match pill {
+        IdlePill::Keep => Ok(()),
+        IdlePill::Notice => crate::windows::show_pill_auto(app),
+        IdlePill::Mode => crate::windows::pill_visibility(app),
+    };
+    if let Err(e) = visibility {
         error(app, "other", e);
     }
     publish(app);

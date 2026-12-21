@@ -1,0 +1,181 @@
+html, body { overflow: hidden; height: 100% }
+
+/* Fixed-size transparent popover canvas (332 x 440) beside the pill bar. #stack pins to the corner
+   nearest the bar and native SetWindowRgn clips to #stack's measured box, so content enters, grows
+   and shrinks smoothly without ever resizing or moving a visible window. */
+#stack {
+  position: fixed; right: var(--inset-x, 0px); bottom: var(--inset-y, 0px);
+  width: max-content; max-width: 100vw; max-height: var(--max-h, 100vh);
+  padding: 12px;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+}
+:root[data-below] #stack { top: var(--inset-y, 0px); bottom: auto; flex-direction: column-reverse }
+:root[data-align-left] #stack { left: var(--inset-x, 0px); right: auto; align-items: flex-start }
+#stack .surface { box-shadow: var(--float-shadow) }
+
+/* Entrance/exit motion stays inside the canvas; "pre" is measured before revealing. */
+#notice, #panel {
+  flex: none; transform-origin: bottom right;
+  transition: opacity .14s var(--ease), transform .14s var(--ease);
+}
+:root[data-below] #notice, :root[data-below] #panel { transform-origin: top right }
+:root[data-align-left] #notice, :root[data-align-left] #panel { transform-origin: bottom left }
+:root[data-below][data-align-left] #notice, :root[data-below][data-align-left] #panel { transform-origin: top left }
+:root[data-still] #notice, :root[data-still] #panel { transition: none }
+#stack > [data-motion=pre] { opacity: 0; visibility: hidden; transform: translateY(6px) scale(.985); transition: none }
+#stack > [data-motion=out] { opacity: 0; transform: translateY(4px) scale(.99); transition-duration: .11s; pointer-events: none }
+:root[data-below] #stack > [data-motion=pre] { transform: translateY(-6px) scale(.985) }
+:root[data-below] #stack > [data-motion=out] { transform: translateY(-4px) scale(.99) }
+
+/* ---------- Floating Panel Card ---------- */
+:root { --panel-max: 396px }
+.card { width: min(308px, calc(100vw - 24px)); padding: 10px 11px; border-radius: 14px }
+#panel {
+  flex: 0 1 auto; min-height: 0; max-height: min(calc(var(--max-h, 440px) - 24px), var(--panel-max));
+  overflow-y: auto; outline: none; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
+}
+.card > div + div:not([hidden]) { margin-top: 7px }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; margin-bottom: 4px }
+.card-head h2 { font-size: 13px }
+.card-head .icon-btn { width: 26px; min-width: 26px; min-height: 26px; color: var(--muted) }
+.card-head .icon-btn:hover { color: var(--ink) }
+.card-head .icon-btn .icon { width: 15px; height: 15px }
+
+/* Notices / Toasts */
+#notice {
+  display: flex; align-items: flex-start; gap: 8px; width: max-content;
+  max-width: min(308px, calc(100vw - 24px)); min-width: 180px;
+  padding: 8px 8px 8px 11px; font-size: 12px; line-height: 1.4; border-radius: 12px;
+}
+#notice.err { background: var(--rec-soft); box-shadow: var(--float-shadow), inset 0 0 0 1px rgb(229 72 59 / 35%) }
+#notice.warn { background: var(--warn-soft); box-shadow: var(--float-shadow), inset 0 0 0 1px var(--warn-border) }
+#notice.ok { box-shadow: var(--float-shadow), inset 0 0 0 1px var(--ok-line) }
+:root[data-dark] #notice.err { background: linear-gradient(var(--rec-soft), var(--rec-soft)), var(--surface) }
+:root[data-dark] #notice.warn { background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--surface) }
+.notice-mark { flex: none; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: var(--muted) }
+#notice.err .notice-mark { background: var(--rec) }
+#notice.warn .notice-mark { background: var(--warn-bar) }
+#notice.ok .notice-mark { background: var(--ok-bar) }
+.notice-body { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.notice-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px }
+.notice-actions button { min-height: 26px; font-size: 12px; padding: 0 9px; background: var(--surface) }
+#notice-close { min-height: 24px; width: 24px; min-width: 24px; margin-top: -2px; color: var(--muted) }
+#notice-close .icon { width: 13px; height: 13px }
+
+/* Recovery banner with two-step discard confirmation */
+.recovery {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 7px 6px 9px; border-radius: 10px;
+  background: var(--rec-soft); border: 1px solid rgb(229 72 59 / 24%); font-size: 12px;
+}
+.recovery strong { overflow-wrap: anywhere; line-height: 1.3 }
+.recovery button { min-height: 28px; font-size: 12px; padding: 0 9px }
+.recovery-icon { color: var(--rec) }
+#discard.confirming {
+  background: var(--rec-btn); color: #ffffff; border-color: transparent; font-weight: 650;
+}
+#discard.confirming:hover { background: var(--rec-btn-hover) }
+
+/* ---------- Prefs Panel ---------- */
+#prefs .field { min-height: 36px; padding: 2px 0; font-size: 12.5px }
+#prefs .field:last-of-type { border-bottom: 0 }
+#prefs .dropdown-trigger { min-width: 112px; max-width: 152px; min-height: 28px; font-size: 12px }
+#prefs input[type=number] { width: 82px; min-height: 28px; font-size: 12px }
+#prefs [data-custom-note] { margin: 2px 0 4px }
+#prefs [data-sound-note] { padding: 3px 0 1px }
+
+/* ---------- Result Card ---------- */
+#preview {
+  position: relative; display: block; padding: 0; width: 100%; height: auto;
+  aspect-ratio: 16 / 9; background: var(--video-bg); border-radius: 9px;
+  overflow: hidden; touch-action: none; cursor: grab;
+}
+#preview.dragging { cursor: grabbing }
+#preview img, #preview video { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none }
+#preview-meta {
+  position: absolute; right: 6px; bottom: 6px; max-width: calc(100% - 12px);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 2px 7px; border-radius: var(--r-xs);
+  background: var(--chip-dark); color: var(--chip-ink);
+  font-size: 11.5px; font-weight: 600; line-height: 1.35; pointer-events: none; z-index: 1;
+}
+#preview-help { margin-top: 4px; font-size: 11px; line-height: 1.25; opacity: .88 }
+#summary { margin-top: 6px; font-size: 12.5px; line-height: 1.3; font-weight: 650 }
+.over-target { color: var(--rec-ink); font-weight: 650 }
+#filename { display: flex; margin: 2px 0 6px; font-size: 11.5px; line-height: 1.3 }
+
+#result .actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 2px }
+#result .actions button { min-width: 0; min-height: 30px; padding: 0 7px; gap: 5px; font-size: 12px; font-weight: 650; border-radius: 9px }
+#result .actions .icon { width: 14px; height: 14px }
+#result .action-icon { flex: none; display: inline-flex }
+#result .action-label { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+#result .actions button:not(.primary):not(.done) {
+  background: var(--surface-2); border: 1px solid var(--line); color: var(--ink);
+}
+#result .actions button:not(.primary):not(.done):hover {
+  background: var(--soft); border-color: var(--line-strong);
+}
+#copy.done {
+  background: var(--ok-soft); border: 1px solid var(--ok-line);
+  color: var(--ok); font-weight: 700;
+}
+
+#convert {
+  margin-top: 5px; width: 100%; min-height: 28px; font-size: 12px; font-weight: 600;
+  background: var(--surface-2); border: 1px solid var(--line); color: var(--ink); border-radius: 9px;
+}
+#convert:hover { background: var(--soft); border-color: var(--line-strong) }
+#convert.emphasis { background: var(--accent-soft); border-color: var(--ok-line); color: var(--accent); font-weight: 650 }
+#convert.emphasis:hover { background: color-mix(in srgb, var(--accent) 18%, transparent) }
+
+/* ---------- Mini Panel ---------- */
+#result:not([hidden]) + #mini { padding-top: 7px; border-top: 1px solid var(--line) }
+.mini-summary {
+  display: flex; align-items: center; gap: 6px;
+  min-height: 30px; padding: 2px 3px 2px 10px;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px;
+}
+.mini-title { font-size: 12px; font-weight: 650 }
+#mini-meter { width: 42px; height: 4px }
+#mini-folder, #mini-settings { width: 26px; min-width: 26px; min-height: 26px; color: var(--muted) }
+#mini-folder:hover, #mini-settings:hover { color: var(--ink) }
+#mini-folder .icon, #mini-settings .icon { width: 15px; height: 15px }
+
+/* 1-row pill size stepper: label + current % + (- / 100% / +) */
+.mini-scale { display: flex; align-items: center; gap: 8px; height: 28px; margin-top: 4px; padding: 0 3px 0 10px }
+.mini-scale-label { font-size: 12px; color: var(--muted) }
+.mini-scale-label b { margin-left: 3px; color: var(--ink); font-weight: 650; font-variant-numeric: tabular-nums }
+.scale-steps { flex: none; display: inline-flex; align-items: center; gap: 2px }
+.scale-steps button {
+  min-width: 26px; min-height: 24px; height: 24px; padding: 0 6px; border-radius: 7px;
+  font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--muted);
+}
+.scale-steps button:hover:not(:disabled) { color: var(--ink) }
+#scale-down, #scale-up { width: 26px; padding: 0; font-size: 15px; line-height: 1 }
+
+.empty-hint {
+  padding: 6px 8px; margin-bottom: 6px; text-align: center; font-size: 12px;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px;
+}
+
+@media (forced-colors: active) {
+  .card, #notice, .mini-summary, .empty-hint, #preview, #convert {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  #notice.err, #notice.warn, .recovery {
+    border: 2px solid Highlight;
+    box-shadow: none;
+  }
+  .notice-mark {
+    forced-color-adjust: none;
+    background: Highlight;
+    border: 1px solid CanvasText;
+  }
+  #copy.done, #discard.confirming {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border: 1px solid Highlight;
+  }
+}

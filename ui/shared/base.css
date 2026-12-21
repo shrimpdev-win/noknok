@@ -1,195 +1,376 @@
-/* Noknok design system core: tokens, primitives and shared controls (Design System Contract v2). */
+/* Noknok v0.2.0 design system core: warm-ceramic (light) and warm-obsidian (dark) tokens,
+   WCAG AA >= 4.5:1 verified pairs, shared primitives, and aliases for hud/trim/select/frame. */
 :root {
-  color-scheme:light;
-  /* Surfaces */
-  --bg:#efede8; --surface:#faf8f4; --surface-glass:rgb(250 248 244 / 88%);
-  --soft:#eae5dc; --control:#ffffff; --control-hover:#f2eee7;
-  --line:#dfd9ce; --line-strong:#8d867b;
-  --ink:#1a1917; --muted:#59544d; --primary:#1a1917; --on:#ffffff;
-  /* Brand & semantics */
-  --accent:#18794e; --accent-hover:#136440; --accent-soft:rgb(24 121 78 / 12%); --accent-on:#ffffff;
-  --rec:#e03131; --rec-hover:#c92a2a; --rec-soft:rgb(224 49 49 / 12%); --rec-text:#b42318; --rec-dot:#d92d20;
-  /* Recording CTA fill, shared by both themes: #fff on #c92a2a = 5.46:1, on #b42318 = 6.57:1. */
-  --rec-cta:#c92a2a; --rec-cta-hover:#b42318;
-  --pause:#c25e00; --pause-soft:rgb(217 119 6 / 14%); --pause-text:#8a3c00;
-  /* --ok is a teal level colour, kept apart from the emerald brand --accent. */
-  --ok:#0d9488; --focus:#2563eb;
-  --switch-off:#898277; --switch-thumb:#ffffff;
-  /* Overlays (theme independent) */
-  --scrim:rgb(9 13 18 / 46%); --chip-dark:rgb(22 22 20 / 88%); --chip-ink:#f6f4ef; --video-bg:#141413;
-  /* Shape */
-  --r-xs:4px; --r-sm:8px; --r-md:12px; --r-lg:16px; --r-pill:999px;
-  /* Elevation */
-  --shadow-float:0 0 0 1px rgb(26 25 23 / 5%),0 1px 2px rgb(26 25 23 / 10%),0 3px 8px rgb(26 25 23 / 9%),0 10px 24px rgb(26 25 23 / 9%);
-  --shadow-pop:0 0 0 1px rgb(26 25 23 / 4%),0 2px 6px rgb(26 25 23 / 8%),0 12px 28px rgb(26 25 23 / 14%);
-  --shadow:var(--shadow-pop);
-  /* Motion */
-  --ease-out:cubic-bezier(.2,.8,.2,1); --dur-fast:120ms; --dur:180ms;
-  font:14px/1.45 "Segoe UI Variable Text","Segoe UI",sans-serif;
-  font-variant-numeric:tabular-nums; color:var(--ink);
-  -webkit-font-smoothing:antialiased;
+  color-scheme: light;
+  /* Core Sona-parity surfaces (warm ceramic shift harmonizing with Noknok identity) */
+  --surface: #ffffff;
+  --surface-2: #f6f5f1;
+  --surface-glass: rgb(255 255 255 / 92%);
+  --soft: #eeece6;
+  --soft-hover: #e4e1d9;
+  --line: rgb(24 23 21 / 10%);
+  --line-strong: rgb(24 23 21 / 19%);
+  --ink: #181715;
+  --muted: #57544f;
+  --primary: #181715;
+  --primary-hover: #292724;
+  --on: #ffffff;
+
+  /* Noknok Signature Vermilion REC */
+  --rec: #e5483b;
+  --rec-hover: #d1382c;
+  --rec-btn: #c82820;
+  --rec-btn-hover: #b02019;
+  --rec-ink: #b42318;
+  --rec-glow: rgb(229 72 59 / 25%);
+  --rec-soft: #fef2f1;
+
+  /* Recording Paused / Audio Override (Warm Amber) */
+  --warn: #92400e;
+  --warn-bar: #d97706;
+  --warn-soft: #fffbeb;
+  --warn-border: rgb(217 119 6 / 38%);
+  --warn-glow: rgb(217 119 6 / 22%);
+
+  /* Local / Trim Studio Emerald & Mic Level */
+  --accent: #157347;
+  --accent-hover: #105c38;
+  --accent-soft: #ecfdf5;
+  --accent-on: #ffffff;
+  --ok: #157347;
+  --ok-bar: #22c55e;
+  --ok-soft: #ecfdf5;
+  --ok-line: rgb(21 115 71 / 24%);
+
+  /* System Audio Sky */
+  --sys: #0369a1;
+  --sys-bar: #0ea5e9;
+  --sys-soft: #f0f9ff;
+
+  /* Controls & Tracks */
+  --track: #dfddd6;
+  --wave-idle: #cfc9be;
+  --focus: #2563eb;
+
+  /* Backward-compatible aliases for hud.css / trim.css / select.css / frame.css */
+  --bg: var(--surface-2);
+  --control: var(--surface);
+  --control-hover: var(--soft);
+  --rec-cta: var(--rec-btn);
+  --rec-cta-hover: var(--rec-btn-hover);
+  --rec-text: var(--rec-ink);
+  --rec-dot: var(--rec);
+  --pause: var(--warn-bar);
+  --pause-soft: var(--warn-soft);
+  --pause-text: var(--warn);
+  --switch-off: #8b857b;
+  --switch-thumb: #ffffff;
+  --scrim: rgb(12 12 11 / 46%);
+  --chip-dark: rgb(22 21 19 / 88%);
+  --chip-ink: #f6f4ef;
+  --video-bg: #141312;
+
+  /* Shape, Elevation & Motion (Sona-exact float/popover shadow budget for 12px padding) */
+  --r-xs: 4px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-pill: 999px;
+  --shadow: 0 10px 26px -6px rgb(20 19 17 / 18%), 0 2px 8px -2px rgb(20 19 17 / 10%), 0 0 0 1px rgb(20 19 17 / 8%);
+  --shadow-sm: 0 1px 3px rgb(20 19 17 / 10%), 0 0 0 1px rgb(20 19 17 / 6%);
+  --float-shadow: 0 0 0 1px rgb(20 19 17 / 8%), 0 2px 5px -1px rgb(20 19 17 / 12%), 0 5px 11px -3px rgb(20 19 17 / 16%);
+  --shadow-float: var(--float-shadow);
+  --shadow-pop: var(--shadow);
+  --ease: cubic-bezier(.22, .65, .3, 1);
+  --ease-out: var(--ease);
+  --dur-fast: 120ms;
+  --dur: 180ms;
+
+  font: 13.5px/1.45 "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", "Yu Gothic UI", "Microsoft YaHei UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
 }
-:root[lang="ko"] {font-family:"Segoe UI Variable Text","Segoe UI","Malgun Gothic",sans-serif}
-:root[lang="ja"] {font-family:"Segoe UI Variable Text","Segoe UI","Yu Gothic UI","Meiryo",sans-serif}
-:root[lang="zh-CN"] {font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+:root[lang="ko"] { font-family: "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", sans-serif }
+:root[lang="ja"] { font-family: "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif }
+:root[lang="zh-CN"] { font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif }
+
 :root[data-dark] {
-  color-scheme:dark;
-  --bg:#151413; --surface:#1e1d1b; --surface-glass:rgb(28 27 25 / 88%);
-  --soft:#2b2926; --control:#272522; --control-hover:#33302c;
-  /* line-strong / switch-off: contract hex nudged so dark mode also clears WCAG 1.4.11 (>= 3:1). */
-  --line:#383531; --line-strong:#77716a;
-  --ink:#f4f1eb; --muted:#aba499; --primary:#f4f1eb; --on:#181715;
-  --accent:#3dd68c; --accent-hover:#5be09e; --accent-soft:rgb(61 214 140 / 16%); --accent-on:#0c1f16;
-  --rec:#f04438; --rec-hover:#ff5a4f; --rec-soft:rgb(240 68 56 / 18%); --rec-text:#ff8780; --rec-dot:#e03131;
-  --pause:#f59e0b; --pause-soft:rgb(245 158 11 / 18%); --pause-text:#fbbf24;
-  --ok:#2dd4bf; --focus:#60a5fa;
-  --switch-off:#736d65; --switch-thumb:#faf8f4;
-  --shadow-float:0 0 0 1px rgb(255 255 255 / 7%),0 1px 2px rgb(0 0 0 / 40%),0 3px 8px rgb(0 0 0 / 34%),0 10px 24px rgb(0 0 0 / 30%);
-  --shadow-pop:0 0 0 1px rgb(255 255 255 / 6%),0 2px 6px rgb(0 0 0 / 36%),0 12px 28px rgb(0 0 0 / 44%);
+  color-scheme: dark;
+  --surface: #1d1c1a;
+  --surface-2: #252421;
+  --surface-glass: rgb(29 28 26 / 92%);
+  --soft: #2e2c29;
+  --soft-hover: #383632;
+  --line: rgb(255 252 246 / 10%);
+  --line-strong: rgb(255 252 246 / 19%);
+  --ink: #f4f2ee;
+  --muted: #a6a199;
+  --primary: #f4f2ee;
+  --primary-hover: #ffffff;
+  --on: #181715;
+
+  /* Noknok Signature Vermilion REC (Dark) */
+  --rec: #f25f4c;
+  --rec-hover: #ff705e;
+  --rec-btn: #cc2b22;
+  --rec-btn-hover: #b5231b;
+  --rec-ink: #ff8a80;
+  --rec-glow: rgb(242 95 76 / 30%);
+  --rec-soft: rgb(242 95 76 / 16%);
+
+  /* Recording Paused / Audio Override (Dark) */
+  --warn: #fcd34d;
+  --warn-bar: #f59e0b;
+  --warn-soft: rgb(245 158 11 / 16%);
+  --warn-border: rgb(245 158 11 / 42%);
+  --warn-glow: rgb(245 158 11 / 26%);
+
+  /* Local / Trim Studio Emerald & Mic Level (Dark) */
+  --accent: #3dd68c;
+  --accent-hover: #5be09e;
+  --accent-soft: rgb(61 214 140 / 15%);
+  --accent-on: #0d1f16;
+  --ok: #4ade80;
+  --ok-bar: #4ade80;
+  --ok-soft: rgb(74 222 128 / 14%);
+  --ok-line: rgb(74 222 128 / 28%);
+
+  /* System Audio Sky (Dark) */
+  --sys: #38bdf8;
+  --sys-bar: #38bdf8;
+  --sys-soft: rgb(56 189 248 / 14%);
+
+  /* Controls & Tracks (Dark) */
+  --track: #3a3834;
+  --wave-idle: #4c4944;
+  --focus: #60a5fa;
+  --switch-off: #726d65;
+  --switch-thumb: #faf8f4;
+
+  --shadow: 0 12px 30px -6px rgb(0 0 0 / 56%), 0 3px 10px -2px rgb(0 0 0 / 36%), 0 0 0 1px rgb(255 252 246 / 10%);
+  --shadow-sm: 0 1px 4px rgb(0 0 0 / 36%), 0 0 0 1px rgb(255 252 246 / 8%);
+  --float-shadow: 0 0 0 1px rgb(255 252 246 / 10%), 0 2px 5px -1px rgb(0 0 0 / 45%), 0 5px 11px -3px rgb(0 0 0 / 48%);
 }
 
 /* Reset */
-* {box-sizing:border-box}
-html,body {margin:0;background:transparent}
-body {user-select:none}
-[hidden] {display:none!important}
-button,input,select {font:inherit;color:inherit}
-button,select {cursor:pointer}
-h1,h2,p {margin:0}
-h1 {font-size:18px;font-weight:600;letter-spacing:-.01em;line-height:1.3}
-h2 {font-size:14px;font-weight:600}
+* { box-sizing: border-box }
+html, body { margin: 0; background: transparent }
+html.mock-bg { background: linear-gradient(145deg, #d6d2c9, #b5afa3 56%, #8c8579) fixed }
+html.mock-bg[data-dark] { background: linear-gradient(145deg, #272522, #181715 56%, #0c0b0a) fixed }
+body { user-select: none; -webkit-user-select: none; -webkit-font-smoothing: antialiased }
+[hidden] { display: none !important }
+h1, h2, p { margin: 0 }
+h1 { font-size: 15px; font-weight: 700; letter-spacing: -.01em }
+h2 { font-size: 13.5px; font-weight: 700; letter-spacing: -.01em }
+strong { font-weight: 650 }
 
-/* Buttons: base states use :where() so screen stylesheets always win on specificity. */
+/* Buttons (:where keeps base states low-specificity so screen stylesheets win cleanly) */
+button, input, select { font: inherit; color: inherit }
+button, select { cursor: pointer }
 button {
-  display:inline-flex;align-items:center;justify-content:center;gap:6px;
-  min-height:34px;min-width:32px;padding:0 10px;border:0;border-radius:var(--r-sm);
-  background:transparent;white-space:nowrap;
-  transition:background-color var(--dur-fast) ease,color var(--dur-fast) ease,border-color var(--dur-fast) ease,box-shadow var(--dur-fast) ease,opacity var(--dur-fast) ease,transform 80ms ease;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 32px; min-height: 34px; padding: 0 11px; border: 0; border-radius: 9px;
+  background: transparent; white-space: nowrap;
+  transition: background-color .13s ease, border-color .13s ease, color .13s ease, opacity .13s ease, box-shadow .13s ease, transform .1s ease;
 }
-button:where(:hover:not(:disabled)) {background:var(--soft)}
-button:where(:active:not(:disabled)) {transform:scale(.97)}
-button:disabled {opacity:.5;cursor:default}
-.primary {background:var(--primary);color:var(--on);font-weight:600}
-.primary:where(:hover:not(:disabled)) {background:color-mix(in srgb,var(--primary) 84%,var(--surface))}
-.primary:where(:active:not(:disabled)) {background:color-mix(in srgb,var(--primary) 76%,var(--surface))}
-/* Tonal secondary button: filled, borderless (Linear/Raycast style). --line-strong stays for inputs, dropdowns and toggles. */
-.tonal-btn {background:var(--soft);border:0;color:var(--ink)}
-.tonal-btn:hover:not(:disabled) {background:var(--control-hover)}
-.tonal-btn:active:not(:disabled) {background:color-mix(in srgb,var(--soft) 82%,var(--ink))}
+button:where(:hover:not(:disabled)) { background: var(--soft) }
+button:where(:active:not(:disabled)) { transform: scale(.985) }
+button:disabled { opacity: .48; cursor: default }
+button:disabled:where(:hover) { background: transparent }
+.primary { background: var(--primary); color: var(--on); font-weight: 650 }
+.primary:where(:hover:not(:disabled)) { background: var(--primary-hover) }
+.ghost { background: var(--surface-2); border: 1px solid var(--line) }
+.ghost:where(:hover:not(:disabled)) { background: var(--soft); border-color: var(--line-strong) }
+.tonal-btn { background: var(--soft); border: 0; color: var(--ink) }
+.tonal-btn:where(:hover:not(:disabled)) { background: var(--soft-hover) }
+.icon-btn { width: 32px; min-width: 32px; min-height: 32px; padding: 0; border-radius: 8px }
 
-/* Focus: an outer two-tone ring that stays visible on primary, red and accent fills alike. */
-:focus-visible {outline:none;box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--focus)}
-@media (forced-colors:active) {:focus-visible {outline:2px solid CanvasText;outline-offset:2px}}
+/* Focus ring */
+:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--focus) }
+button:focus:not(:focus-visible) { outline: none }
 
-/* Icons: 24px grid rendered at 16px */
-.icon {width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;display:block}
-.icon.icon-fill {fill:currentColor}
-.dot {width:9px;height:9px;border-radius:50%;background:var(--rec-dot);flex:none}
-/* Six-dot drag grip (2x3) for floating bars. */
-.grip {align-self:stretch;width:14px;min-height:28px;flex:none;display:inline-flex;align-items:center;justify-content:center;cursor:move;color:var(--muted);transition:color var(--dur-fast) ease}
-.grip::before {content:"";width:6px;height:12px;border:0;background:radial-gradient(circle at center,currentColor 1.1px,transparent 1.5px) 0 0/3px 4px}
-.grip:hover {color:var(--ink)}
+/* Icons & indicators */
+.icon { width: 16px; height: 16px; display: block; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+.icon.icon-fill { fill: currentColor }
+[data-icon] { display: inline-flex; align-items: center; justify-content: center; flex: none }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--rec); box-shadow: 0 0 0 3px var(--rec-glow); flex: none }
+.dot.pulse { animation: pulse 1.25s ease-in-out infinite }
+@keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1) } 50% { opacity: .48; transform: scale(.84) } }
+.grip { align-self: stretch; width: 14px; min-height: 28px; flex: none; display: inline-flex; align-items: center; justify-content: center; cursor: grab; color: var(--muted); transition: color var(--dur-fast) ease }
+.grip:hover { color: var(--ink) }
+.vsep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; flex: none }
 
-/* Surfaces */
-.surface {
-  background:var(--surface-glass);
-  -webkit-backdrop-filter:blur(22px) saturate(1.45);backdrop-filter:blur(22px) saturate(1.45);
-  border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--shadow-float);
+/* Surfaces & layout primitives */
+.surface { background: var(--surface); border-radius: var(--r-lg); box-shadow: var(--shadow) }
+.window { width: 100%; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--surface); border: 0; border-radius: 0 }
+.row, .actions, .titlebar { display: flex; align-items: center; gap: 6px }
+.between, .titlebar { justify-content: space-between }
+.grow { flex: 1; min-width: 0 }
+.muted, small { color: var(--muted); font-size: 12px }
+.ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
+.mid-ellipsis { display: inline-flex; justify-content: flex-start; gap: 0; min-width: 0; max-width: 100%; overflow: hidden }
+.mid-head { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+.mid-tail { flex: none; white-space: nowrap }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap }
+
+/* Window chrome (settings / trim) */
+.titlebar { padding: 7px 8px 7px 14px; min-height: 46px; background: var(--surface); border-bottom: 1px solid var(--line); flex: none }
+.content { padding: 2px 12px 12px; overflow: auto; min-height: 0; scrollbar-gutter: stable }
+.section {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 12px 2px 5px; min-height: 22px; font-size: 11.5px; color: var(--muted);
+  font-weight: 700; letter-spacing: .02em;
 }
-.window {width:100%;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:var(--surface);border:0;border-radius:0}
-.row,.actions,.titlebar {display:flex;align-items:center;gap:6px}
-.between,.titlebar {justify-content:space-between}
-.muted {color:var(--muted);font-size:12px}
-.titlebar {padding:8px 10px 8px 18px;min-height:52px;border-bottom:1px solid var(--line);flex:none}
-.content {padding:4px 16px 14px;overflow:auto;min-height:0}
-.section {margin:16px 0 4px;font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.01em}
-.field {display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:44px;border-bottom:1px solid var(--line)}
-.field>:first-child {flex:1;min-width:0}
+.field { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; padding: 3px 11px; border-bottom: 1px solid var(--line) }
+.field:last-child { border-bottom: 0 }
+.field > span:first-child { flex: 1; min-width: 0 }
+.notice { padding: 9px 12px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow-wrap: anywhere; font-size: 12.5px }
+.notice.err { background: var(--rec-soft); border-color: rgb(229 72 59 / 36%); box-shadow: inset 3px 0 0 var(--rec) }
+.notice.warn { background: var(--warn-soft); border-color: var(--warn-border); box-shadow: inset 3px 0 0 var(--warn-bar) }
 
-/* Thin scrollbars for panel windows */
-::-webkit-scrollbar {width:6px;height:6px}
-::-webkit-scrollbar-track,::-webkit-scrollbar-corner {background:transparent}
-::-webkit-scrollbar-thumb {background:color-mix(in srgb,var(--muted) 38%,transparent);border-radius:var(--r-pill)}
-::-webkit-scrollbar-thumb:hover {background:color-mix(in srgb,var(--muted) 62%,transparent)}
+/* Thin scrollbars */
+::-webkit-scrollbar { width: 6px; height: 6px }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 36%, transparent); border-radius: var(--r-pill) }
+::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--muted) 58%, transparent) }
 
-/* Inputs */
+/* Number input */
 input[type=number] {
-  width:84px;max-width:100%;min-height:32px;padding:3px 8px;
-  background:var(--control);border:1px solid var(--line-strong);border-radius:var(--r-sm);
-  transition:border-color var(--dur-fast) ease,background-color var(--dur-fast) ease,box-shadow var(--dur-fast) ease;
+  width: 84px; max-width: 100%; min-height: 30px; padding: 2px 8px;
+  background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  font-size: 12.5px; transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
-input[type=number]:hover {background:var(--control-hover)}
-input[type=number]:invalid,input[type=number][aria-invalid=true] {border-color:var(--rec-text)}
+input[type=number]:hover { border-color: var(--muted); background: var(--soft) }
+input[type=number]:invalid, input[type=number][aria-invalid=true] { border-color: var(--rec-ink) }
+
+/* Toggle switch: works for both input[type=checkbox] and .switch */
+input[type=checkbox], .switch {
+  appearance: none; -webkit-appearance: none; position: relative; flex: none;
+  width: 40px; height: 28px; margin: 0; cursor: pointer; background: transparent; border-radius: 10px;
+}
+input[type=checkbox]::before, .switch::before {
+  content: ""; position: absolute; left: 2px; right: 2px; top: 4px; bottom: 4px;
+  border-radius: 999px; background: var(--track); border: 1px solid var(--line-strong);
+  transition: background-color .16s ease, border-color .16s ease;
+}
+input[type=checkbox]::after, .switch::after {
+  content: ""; position: absolute; left: 5px; top: 7px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--switch-thumb); box-shadow: 0 1px 3px rgb(0 0 0 / 24%);
+  transition: transform .16s var(--ease), background-color .16s ease, width .12s ease;
+}
+input[type=checkbox]:checked::before, .switch:checked::before { background: var(--accent); border-color: transparent }
+input[type=checkbox]:checked:hover:not(:disabled)::before, .switch:checked:hover:not(:disabled)::before { background: var(--accent-hover) }
+input[type=checkbox]:checked::after, .switch:checked::after { transform: translateX(16px); background: var(--accent-on) }
+input[type=checkbox]:active:not(:disabled)::after, .switch:active:not(:disabled)::after { width: 16px }
+input[type=checkbox]:checked:active:not(:disabled)::after, .switch:checked:active:not(:disabled)::after { transform: translateX(14px) }
+input[type=checkbox]:disabled, .switch:disabled { opacity: .45; cursor: default }
+
+/* Segmented control */
+.seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line) }
+.seg button { min-height: 28px; min-width: 54px; border-radius: 7px; padding: 0 11px; font-size: 12px; font-weight: 600; color: var(--muted) }
+.seg button:hover { background: transparent; color: var(--ink) }
+.seg button[aria-pressed=true] { background: var(--surface); color: var(--ink); font-weight: 700; box-shadow: var(--shadow-sm) }
 
 /* Custom dropdown (rendered by dropdown.js) */
 .dropdown-trigger {
-  min-height:32px;max-width:100%;padding:3px 8px 3px 10px;gap:8px;
-  background:var(--control);border:1px solid var(--line-strong);border-radius:var(--r-sm);
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; max-width: 100%; min-width: 0; min-height: 30px;
+  padding: 0 10px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; font-size: 12.5px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
 }
-.dropdown-trigger:hover:not(:disabled) {background:var(--control-hover)}
-.dropdown-trigger .dd-label {min-width:0;overflow:hidden;text-overflow:ellipsis}
-.dd-chevron {display:inline-flex;flex:none;color:var(--muted);transition:transform var(--dur-fast) var(--ease-out)}
-.dd-chevron .icon {width:14px;height:14px}
-.dropdown-trigger[aria-expanded=true] .dd-chevron {transform:rotate(180deg)}
-.dropdown-trigger[data-audio-override="true"] .dd-label {color:var(--muted)}
+.dropdown-trigger:hover:not(:disabled) { border-color: var(--muted); background: var(--surface) }
+.dropdown-trigger[aria-expanded=true] { border-color: var(--ink) }
+.dropdown-trigger::after { content: ""; flex: none; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: translateY(-2px) rotate(45deg); opacity: .75; transition: transform .14s var(--ease) }
+.dropdown-trigger[aria-expanded=true]::after { transform: translateY(1px) rotate(225deg) }
+.dropdown-text { text-align: left }
+.dropdown-trigger[data-audio-override="true"] .dropdown-text { color: var(--muted) }
 .dropdown-menu {
-  position:fixed;z-index:20;overflow-y:auto;overscroll-behavior:contain;max-width:calc(100vw - 8px);
-  padding:4px;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-md);
-  box-shadow:var(--shadow-pop);outline:none;animation:pop-in 130ms var(--ease-out);
+  position: fixed; z-index: 50; overflow-y: auto; overscroll-behavior: contain; padding: 4px;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow); outline: none;
+  animation: menu-in .12s var(--ease);
 }
-.dropdown-menu:focus-visible {box-shadow:var(--shadow-pop)}
-.dropdown-menu [role=option] {display:flex;gap:8px;align-items:center;min-height:30px;padding:4px 12px 4px 6px;border-radius:var(--r-sm);cursor:pointer;white-space:nowrap}
-.dropdown-menu [role=option]:hover,.dropdown-menu .active {background:var(--soft)}
-.dropdown-menu [aria-selected=true] {font-weight:600}
-.dd-check {display:inline-flex;flex:none;width:16px;color:var(--accent);visibility:hidden}
-.dropdown-menu [aria-selected=true] .dd-check {visibility:visible}
-
-/* Toggle switch: 36x20 track, 14px thumb inside a 40x28 hit target */
-input[type=checkbox] {appearance:none;position:relative;flex:none;width:40px;height:28px;margin:0;cursor:pointer;background:transparent;border-radius:var(--r-pill)}
-input[type=checkbox]::before {content:"";position:absolute;left:2px;top:4px;width:36px;height:20px;border-radius:var(--r-pill);background:var(--switch-off);transition:background-color 160ms ease}
-input[type=checkbox]::after {content:"";position:absolute;left:5px;top:7px;width:14px;height:14px;border-radius:50%;background:var(--switch-thumb);box-shadow:0 1px 2px rgb(0 0 0 / 28%),0 0 0 .5px rgb(0 0 0 / 8%);transition:transform 180ms var(--ease-out)}
-input[type=checkbox]:hover:not(:disabled)::before {background:color-mix(in srgb,var(--switch-off) 86%,var(--ink))}
-input[type=checkbox]:checked::before {background:var(--accent)}
-input[type=checkbox]:checked:hover:not(:disabled)::before {background:var(--accent-hover)}
-input[type=checkbox]:checked::after {transform:translateX(16px);background:var(--accent-on)}
-input[type=checkbox]:active:not(:disabled)::after {width:16px}
-input[type=checkbox]:checked:active:not(:disabled)::after {transform:translateX(14px)}
-input[type=checkbox]:disabled {opacity:.5;cursor:default}
-
-/* Text utilities */
-.ellipsis {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.mid-ellipsis {display:inline-flex;gap:0;min-width:0;max-width:100%;overflow:hidden}
-.mid-head {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.mid-tail {flex:none;white-space:nowrap}
-.notice {padding:8px 12px;color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:var(--r-sm);overflow-wrap:anywhere}
+.dropdown-menu.bounded { box-shadow: var(--shadow-sm) }
+@keyframes menu-in { from { opacity: 0; transform: translateY(-3px) } }
+.dropdown-menu [role=option] { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 10px 4px 8px; border-radius: 6px; cursor: pointer; font-size: 12.5px; white-space: nowrap }
+.dropdown-menu [role=option]::before { content: ""; flex: none; width: 9px; height: 5px; margin: -3px 2px 0; transform: rotate(-45deg); border: solid transparent; border-width: 0 0 1.8px 1.8px }
+.dropdown-menu [aria-selected=true] { font-weight: 650; background: var(--surface-2) }
+.dropdown-menu [aria-selected=true]::before { border-color: var(--accent) }
+.dropdown-menu [aria-disabled=true] { opacity: .45; cursor: default }
+.dropdown-menu [role=option]:hover, .dropdown-menu .active { background: var(--soft) }
 
 /* Level meter */
-.meter {width:30px;height:8px;display:inline-block;border:1px solid var(--line-strong);background:var(--control);border-radius:var(--r-pill);overflow:hidden}
-.meter i {display:block;background:var(--ok);height:100%;transform:scaleX(var(--level,0));transform-origin:left;transition:transform 80ms linear}
+.meter { position: relative; display: inline-block; width: 36px; height: 5px; border-radius: 999px; background: var(--track); overflow: hidden; flex: none }
+.meter i { position: absolute; inset: 0; border-radius: inherit; background: var(--ok-bar); transform: scaleX(var(--level, 0)); transform-origin: left; transition: transform .08s linear }
+.meter.sys i { background: var(--sys-bar) }
 
 /* Preference notes */
-[data-custom-note] {color:var(--rec-text);font-size:12px;margin-top:4px}
-[data-audio-note] {font-size:12px;font-weight:600;line-height:1.3;padding:2px 8px;border-radius:var(--r-pill);background:var(--soft);color:var(--muted);border:1px solid var(--line);white-space:nowrap;flex:none}
-/* Audio forces MP4: a calm amber info chip, not an error (text >= 5.5:1 in both themes). */
-[data-audio-note][data-overridden="true"] {background:var(--pause-soft);color:var(--pause-text);border-color:color-mix(in srgb,var(--pause) 42%,var(--line))}
-[data-sound-note] {padding:6px 0 4px}
-[data-sound-note].audio-note-active {color:var(--muted);font-weight:500}
+[data-custom-note] { color: var(--rec-ink); font-size: 11.5px; margin: 2px 11px 6px }
+[data-audio-note] { font-size: 11px; font-weight: 650; line-height: 1.3; padding: 2px 7px; border-radius: var(--r-pill); background: var(--soft); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; flex: none }
+[data-audio-note][data-overridden="true"] { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border) }
+[data-sound-note] { padding: 4px 11px 6px; font-size: 11.5px }
+[data-sound-note].audio-note-active { color: var(--warn); font-weight: 600 }
 
 /* Motion primitives */
 @keyframes rec-pulse {
-  0% {box-shadow:0 0 0 0 color-mix(in srgb,var(--rec) 55%,transparent)}
-  70% {box-shadow:0 0 0 6px color-mix(in srgb,var(--rec) 0%,transparent)}
-  100% {box-shadow:0 0 0 0 transparent}
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--rec) 55%, transparent) }
+  70% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--rec) 0%, transparent) }
+  100% { box-shadow: 0 0 0 0 transparent }
 }
 @keyframes pop-in {
-  from {opacity:0;transform:translateY(-4px) scale(.98)}
-  to {opacity:1;transform:none}
+  from { opacity: 0; transform: translateY(-4px) scale(.98) }
+  to { opacity: 1; transform: none }
 }
 @keyframes countdown-pop {
-  0% {opacity:0;transform:scale(1.35)}
-  60% {opacity:1;transform:scale(.96)}
-  100% {opacity:1;transform:scale(1)}
+  0% { opacity: 0; transform: scale(1.35) }
+  60% { opacity: 1; transform: scale(.96) }
+  100% { opacity: 1; transform: scale(1) }
 }
-@media (prefers-reduced-motion:reduce) {
-  *,*::before,*::after {animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important }
+  .dot.pulse { animation: none }
+}
+
+@media (forced-colors: active) {
+  .surface, .window, .notice, .seg, .dropdown-trigger, .dropdown-menu, input[type=number] {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .notice.err, .notice.warn {
+    border: 2px solid Highlight;
+    box-shadow: none;
+  }
+  button { border: 1px solid ButtonBorder }
+  button:hover:not(:disabled), .ghost:hover:not(:disabled), .dropdown-trigger:hover:not(:disabled) { border-color: Highlight }
+  button:disabled { opacity: 1; color: GrayText; border-color: GrayText }
+  .primary {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border: 1px solid Highlight;
+  }
+  .primary:disabled { background: Canvas; color: GrayText; border-color: GrayText }
+  :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; box-shadow: none }
+  .dot { forced-color-adjust: none; background: Highlight; border: 1px solid CanvasText; box-shadow: none }
+  .vsep { forced-color-adjust: none; background: CanvasText }
+  input[type=checkbox]::before, .switch::before { forced-color-adjust: none; background: Canvas; border: 2px solid ButtonText }
+  input[type=checkbox]::after, .switch::after { forced-color-adjust: none; background: ButtonText; box-shadow: none }
+  input[type=checkbox]:checked::before, .switch:checked::before { background: Highlight; border-color: Highlight }
+  input[type=checkbox]:checked::after, .switch:checked::after { background: HighlightText }
+  input[type=checkbox]:disabled, .switch:disabled { opacity: 1 }
+  input[type=checkbox]:disabled::before, .switch:disabled::before { border-color: GrayText }
+  input[type=checkbox]:disabled::after, .switch:disabled::after { background: GrayText }
+  .seg button { border: 1px solid transparent }
+  .seg button[aria-pressed=true] { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none }
+  .dropdown-menu [role=option] { border: 1px solid transparent }
+  .dropdown-menu [aria-selected=true], .dropdown-menu [role=option]:hover, .dropdown-menu .active {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .dropdown-menu [aria-selected=true]::before { border-color: HighlightText }
+  .dropdown-menu [aria-disabled=true] { opacity: 1; color: GrayText }
+  .meter { forced-color-adjust: none; background: Canvas; border: 1px solid CanvasText }
+  .meter i, .meter.sys i { forced-color-adjust: none; background: Highlight }
 }

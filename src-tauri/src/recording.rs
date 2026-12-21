@@ -18,14 +18,21 @@ pub fn start_select(app: &AppHandle) -> AppResult<()> {
     let fg = native::foreground_for_recording(app);
     {
         let mut s = shell.session.lock();
+        s.generation = s.generation.wrapping_add(1);
         s.foreground = fg;
         s.view.monitors = monitors.clone();
         s.view.phase = Phase::Selecting;
+        s.capture_blocked = true;
     }
-    if let Err(e) = windows::pill(app)
-        .and_then(|w| native::hide_overlay(&w))
-        .and_then(|_| windows::selection(app, &monitors))
-    {
+    if let Err(e) = windows::hide_pill_immediate(app) {
+        state::set_idle(app);
+        return Err(e);
+    }
+    if let Err(e) = windows::selection(app, &monitors) {
+        // A newer layout can supersede the first set of windows during cold creation.
+        if selection_refresh_pending(&shell) {
+            return Ok(());
+        }
         windows::hide_selection(app);
         state::set_idle(app);
         return Err(e);
@@ -34,6 +41,50 @@ pub fn start_select(app: &AppHandle) -> AppResult<()> {
     state::publish(app);
     Ok(())
 }
+fn selection_refresh_pending(shell: &Shell) -> bool {
+    let s = shell.session.lock();
+    s.view.phase == Phase::Selecting && s.selection_refresh == Some(s.generation)
+}
+
+// The GUI thread must never wait for actions while a worker is creating WebViews.
+pub(crate) fn schedule_selection_refresh(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let generation = {
+        let mut s = shell.session.lock();
+        if s.view.phase != Phase::Selecting || s.selection_refresh == Some(s.generation) {
+            return;
+        }
+        s.selection_refresh = Some(s.generation);
+        s.generation
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let shell = app.state::<Shell>();
+        let _guard = shell.actions.lock();
+        let monitors = {
+            let mut s = shell.session.lock();
+            if s.selection_refresh != Some(generation) {
+                return;
+            }
+            s.selection_refresh = None;
+            if s.view.phase != Phase::Selecting || s.generation != generation {
+                return;
+            }
+            s.view.monitors.clone()
+        };
+        windows::hide_selection(&app);
+        if let Err(e) = windows::selection(&app, &monitors) {
+            if selection_refresh_pending(&shell) {
+                return;
+            }
+            let _ = cancel_select(&app);
+            state::error(&app, "capture", e);
+        } else {
+            state::publish(&app);
+        }
+    });
+}
+
 pub fn cancel_select(app: &AppHandle) -> AppResult<()> {
     let shell = app.state::<Shell>();
     let mut s = shell.session.lock();
@@ -87,15 +138,15 @@ fn validated(target: Target, monitors: &[MonitorInfo]) -> AppResult<Target> {
                 title: hit.title,
             })
         }
-        Target::Monitor { monitor_id, .. } => {
+        Target::Monitor { monitor_id, rect } => {
             let m = monitors
                 .iter()
                 .find(|m| m.id == monitor_id)
                 .ok_or("녹화할 모니터 없음")?;
-            Ok(Target::Monitor {
-                monitor_id,
-                rect: m.rect,
-            })
+            if m.rect != rect {
+                return Err(DISPLAY_CHANGED.into());
+            }
+            Ok(Target::Monitor { monitor_id, rect })
         }
         Target::Region {
             ref monitor_id,
@@ -117,7 +168,7 @@ fn validated(target: Target, monitors: &[MonitorInfo]) -> AppResult<Target> {
         }
     }
 }
-fn monitors_equal(a: &[MonitorInfo], b: &[MonitorInfo]) -> bool {
+pub(crate) fn monitors_equal(a: &[MonitorInfo], b: &[MonitorInfo]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
             x.id == y.id
@@ -128,36 +179,69 @@ fn monitors_equal(a: &[MonitorInfo], b: &[MonitorInfo]) -> bool {
         })
 }
 
-pub fn prepare(app: &AppHandle, target: Target, direct: bool) -> AppResult<()> {
+const DISPLAY_CHANGED: &str = "화면 구성이 바뀌어 다시 선택해 주세요";
+
+fn epoch_matches(current: u64, requested: Option<u64>) -> bool {
+    requested.is_none_or(|e| current == e)
+}
+
+fn check_capture_display(app: &AppHandle) -> AppResult<()> {
+    let monitors = windows::monitors(app)?;
     let shell = app.state::<Shell>();
-    let phase = shell.session.lock().view.phase;
+    let s = shell.session.lock();
+    if s.view.display_epoch != s.recording_epoch || !monitors_equal(&s.view.monitors, &monitors) {
+        return Err(DISPLAY_CHANGED.into());
+    }
+    Ok(())
+}
+
+pub fn prepare(app: &AppHandle, target: Target, direct: bool) -> AppResult<()> {
+    prepare_at_epoch(app, target, direct, None)
+}
+
+pub fn prepare_at_epoch(
+    app: &AppHandle,
+    target: Target,
+    direct: bool,
+    epoch: Option<u64>,
+) -> AppResult<()> {
+    let shell = app.state::<Shell>();
+    let (phase, expected) = {
+        let s = shell.session.lock();
+        if !epoch_matches(s.view.display_epoch, epoch) {
+            return Err(DISPLAY_CHANGED.into());
+        }
+        (s.view.phase, s.view.display_epoch)
+    };
     if phase != Phase::Selecting && !(direct && phase == Phase::Idle) {
         return Ok(());
     }
     let monitors = windows::monitors(app)?;
-    let monitors_changed = {
+    let changed = {
         let mut s = shell.session.lock();
+        if s.view.display_epoch != expected {
+            return Err(DISPLAY_CHANGED.into());
+        }
         let changed = !monitors_equal(&s.view.monitors, &monitors);
-        s.view.monitors = monitors.clone();
+        if changed {
+            s.view.display_epoch = s.view.display_epoch.wrapping_add(1);
+            s.view.monitors = monitors.clone();
+        }
         changed
     };
-    let target = match validated(target, &monitors) {
-        Ok(target) => target,
-        Err(e) => {
-            if monitors_changed {
-                state::publish(app);
-            }
-            return Err(e);
-        }
-    };
+    if changed && (phase == Phase::Selecting || epoch.is_some()) {
+        schedule_selection_refresh(app);
+        state::publish(app);
+        return Err(DISPLAY_CHANGED.into());
+    }
+    let target = validated(target, &monitors)?;
     let fg = (phase == Phase::Idle).then(|| native::foreground_for_recording(app));
     let mut s = shell.session.lock();
-    let save_prev = if !matches!(target, Target::Monitor { .. }) {
-        s.view.settings.previous = Some(target.clone());
-        true
-    } else {
-        false
-    };
+    if s.view.display_epoch != expected.wrapping_add(u64::from(changed)) {
+        return Err(DISPLAY_CHANGED.into());
+    }
+    s.capture_blocked = true;
+    s.recording_epoch = s.view.display_epoch;
     if let Some(fg) = fg {
         s.foreground = fg;
     }
@@ -173,13 +257,6 @@ pub fn prepare(app: &AppHandle, target: Target, direct: bool) -> AppResult<()> {
         s.view.phase = Phase::Countdown;
     }
     drop(s);
-    if save_prev {
-        if let Err(e) = settings_store::save_latest(|| {
-            app.state::<Shell>().session.lock().view.settings.clone()
-        }) {
-            log::warn!("previous target save failed: {e}");
-        }
-    }
     if countdown {
         if phase == Phase::Idle {
             if let Err(e) =
@@ -207,6 +284,11 @@ pub fn prepare(app: &AppHandle, target: Target, direct: bool) -> AppResult<()> {
             let shell = app.state::<Shell>();
             let _guard = shell.actions.lock();
             if shell.session.lock().generation == generation {
+                if let Err(e) = check_capture_display(&app) {
+                    let _ = cancel_select(&app);
+                    state::error(&app, "capture", e);
+                    return;
+                }
                 if let Err(e) = begin(&app) {
                     state::error(&app, "capture", e);
                 }
@@ -217,10 +299,19 @@ pub fn prepare(app: &AppHandle, target: Target, direct: bool) -> AppResult<()> {
         begin(app)
     }
 }
+fn capture_warning(warnings: &[(&str, String)]) -> Option<String> {
+    warnings
+        .iter()
+        .rev()
+        .find(|(code, _)| *code == "capture")
+        .map(|(_, msg)| msg.clone())
+}
+
 fn begin(app: &AppHandle) -> AppResult<()> {
     let shell = app.state::<Shell>();
     let (target, settings, fg, id) = {
-        let s = shell.session.lock();
+        let mut s = shell.session.lock();
+        s.capture_blocked = true;
         (
             s.view.target.clone().ok_or("녹화 대상 없음")?,
             s.recording_settings.clone().ok_or("녹화 설정 없음")?,
@@ -240,7 +331,10 @@ fn begin(app: &AppHandle) -> AppResult<()> {
     let fmt = state::format(&settings);
     let hint = settings.excluded_hint_count < 3 && native::capture_exclusion_supported();
     let result = (|| {
+        check_capture_display(app)?;
         windows::recording(app, &target, hint)?;
+        check_capture_display(app)?;
+        let previous = (!matches!(target, Target::Monitor { .. })).then(|| target.clone());
         let out_path = files::new_recovery_path()?;
         let request = RecordRequest {
             target,
@@ -252,16 +346,28 @@ fn begin(app: &AppHandle) -> AppResult<()> {
             high_quality: fmt != nk_types::Format::Mp4,
             out_path: out_path.clone(),
         };
+        check_capture_display(app).inspect_err(|_| files::remove_recovery(&out_path))?;
         let rec = nk_rec::start(request).inspect_err(|_| files::remove_recovery(&out_path))?;
         let warnings = rec.take_audio_warnings();
         let show_hint = hint && native::capture_exclusion_supported();
         let mut s = shell.session.lock();
+        if s.recording_epoch != s.view.display_epoch {
+            drop(s);
+            rec.cancel();
+            files::remove_recovery(&out_path);
+            return Err(DISPLAY_CHANGED.into());
+        }
+        let save_previous = previous.is_some();
+        if let Some(target) = previous {
+            s.view.settings.previous = Some(target);
+        }
         let initial_warnings: Vec<AppError> = warnings
             .iter()
             .map(|(code, msg)| {
                 state::make_error_scoped(&s.view.settings.language, code, msg, Some("recording"))
             })
             .collect();
+        s.capture_warning = capture_warning(&warnings);
         s.recording = Some(rec);
         s.raw_path = Some(out_path);
         s.view.phase = Phase::Recording;
@@ -273,7 +379,7 @@ fn begin(app: &AppHandle) -> AppResult<()> {
             s.view.settings.excluded_hint_count += 1;
         }
         drop(s);
-        if show_hint {
+        if show_hint || save_previous {
             if let Err(e) = settings_store::save_latest(|| {
                 app.state::<Shell>().session.lock().view.settings.clone()
             }) {
@@ -292,14 +398,14 @@ fn begin(app: &AppHandle) -> AppResult<()> {
         std::thread::spawn(move || loop {
             let shell = app.state::<Shell>();
             let (tick, finished, warnings, cleared) = {
-                let s = shell.session.lock();
+                let mut s = shell.session.lock();
                 if s.generation != id {
                     return;
                 }
                 let Some(rec) = s.recording.as_ref() else {
                     return;
                 };
-                (
+                let data = (
                     Tick {
                         elapsed_ms: rec.elapsed_ms(),
                         paused: rec.is_paused(),
@@ -308,7 +414,11 @@ fn begin(app: &AppHandle) -> AppResult<()> {
                     rec.is_finished(),
                     rec.take_audio_warnings(),
                     rec.take_cleared_audio_warnings(),
-                )
+                );
+                if let Some(message) = capture_warning(&data.2) {
+                    s.capture_warning = Some(message);
+                }
+                data
             };
             for (code, msg) in warnings {
                 state::set_recording_warning_for_gen(&app, id, code, msg);
@@ -429,14 +539,31 @@ pub fn stop(app: &AppHandle) -> AppResult<()> {
         .unwrap_or_else(|| s.view.settings.clone());
     settings.language.clone_from(&s.view.settings.language);
     s.view.phase = Phase::Saving;
-    let cancel_guard = crate::output::ExportCancelGuard::install(app, &mut s);
+    s.capture_blocked = true;
+    if let Some(message) = capture_warning(&rec.take_audio_warnings()) {
+        s.capture_warning = Some(message);
+    }
+    let cancel_guard =
+        crate::output::ExportCancelGuard::install(app, &mut s, state::ExportKind::Recording);
     drop(s);
     windows::hide_recording(app);
     state::publish(app);
     let app = app.clone();
     std::thread::spawn(move || {
         let mut guard = SavingGuard::new(app.clone());
-        let result = rec.stop().and_then(|raw| {
+        let stopped = rec.stop();
+        let show_saving = {
+            let shell = app.state::<Shell>();
+            let mut s = shell.session.lock();
+            s.capture_blocked = false;
+            s.view.phase == Phase::Saving && !s.quit_after_save
+        };
+        if show_saving {
+            if let Err(e) = windows::pill_visibility(&app) {
+                log::warn!("pill visibility after stop: {e}");
+            }
+        }
+        let result = stopped.and_then(|raw| {
             crate::output::save_raw(&app, raw, &settings, Some(cancel_guard.token()))
         });
         drop(cancel_guard);
@@ -501,4 +628,43 @@ pub fn meter(app: &AppHandle, label: &str, on: bool) -> AppResult<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_notice_survives_other_audio_warnings() {
+        let mut warnings = vec![("mic-missing", "mic".to_string())];
+        assert_eq!(capture_warning(&warnings), None);
+        warnings.push(("capture", "partial".to_string()));
+        warnings.push(("system-audio-missing", "audio".to_string()));
+        assert_eq!(capture_warning(&warnings).as_deref(), Some("partial"));
+    }
+
+    #[test]
+    fn stale_display_epoch_and_changed_monitor_bounds_are_rejected() {
+        assert!(!epoch_matches(4, Some(3)));
+        assert!(epoch_matches(4, Some(4)));
+        assert!(epoch_matches(4, None));
+        let rect = Rect {
+            x: -1920,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let m = MonitorInfo {
+            id: "secondary".into(),
+            rect,
+            work: rect,
+            primary: false,
+            scale: 1.5,
+        };
+        let target = Target::Monitor {
+            monitor_id: m.id.clone(),
+            rect: Rect { x: 0, ..rect },
+        };
+        assert_eq!(validated(target, &[m]).unwrap_err(), DISPLAY_CHANGED);
+    }
 }

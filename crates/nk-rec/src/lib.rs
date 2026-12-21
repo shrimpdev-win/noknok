@@ -10,7 +10,7 @@ mod convert;
 mod encode;
 
 use audio::{DefaultDeviceWatcher, Input, Mixer, RATE};
-use capture::Capture;
+use capture::{Capture, StreamGeometry};
 use clock::{now, Clock, HNS};
 use convert::{dimensions, encoded_size, Converter, Cpu, FrameOut, Gpu};
 use encode::{Media, SendDevice, SendSample, SendWriter, VideoConfig, Writer};
@@ -60,6 +60,12 @@ const TDR_BACKOFF: Duration = Duration::from_millis(150);
 // Customer-defined COM failure HRESULT (S=1, R=0, C=1, facility='N'=0x04E, code='K'\x01=0x4B01)
 // so internal bad() messages never collide with Korean Windows OS E_FAIL (0x80004005).
 const E_NOKNOK_MSG: HRESULT = HRESULT(0xA04E_4B01_u32 as i32);
+const E_CAPTURE_CHANGED: HRESULT = HRESULT(0xA04E_4B02_u32 as i32);
+const CAPTURE_CHANGED: &str = "캡처 화면 크기가 달라 녹화를 중단함";
+
+fn capture_changed() -> Error {
+    Error::new(E_CAPTURE_CHANGED, CAPTURE_CHANGED)
+}
 
 fn bad(message: &str) -> Error {
     Error::new(E_NOKNOK_MSG, message)
@@ -72,6 +78,7 @@ fn user_error(e: Error) -> String {
     match e.code() {
         E_ACCESSDENIED => "화면 또는 장치 접근 거부".into(),
         E_OUTOFMEMORY => "녹화에 필요한 메모리 부족".into(),
+        E_CAPTURE_CHANGED => CAPTURE_CHANGED.into(),
         E_NOKNOK_MSG => {
             let msg = e.message();
             if msg.is_empty() {
@@ -517,6 +524,8 @@ fn encode_loop<S, D, W: EncodeSink<S, D>>(
                 }
                 match writer.video_sample(&sample, start, end) {
                     Ok(()) => {
+                        // TDR can discard queued samples. Only accepted frames advance audio.
+                        pipe.video_time.store(end, Ordering::Release);
                         just_reset = false;
                         pipe.encoder_queued
                             .store(writer.queued_video(), Ordering::Release);
@@ -980,7 +989,7 @@ fn record(
         );
     }
 
-    let orig_dim = (cap.w, cap.h);
+    let stream = cap.stream.clone();
     let (width, height) = dimensions(cap.w, cap.h);
     let gpu = Gpu::new(&cap, req.fps)
         .and_then(|g| InitialPipeline::open(req, &cap, sound, Converter::Gpu(g)));
@@ -1043,14 +1052,15 @@ fn record(
         state,
         &rx,
         &wake,
-        orig_dim,
+        &stream,
         sound,
         &pipe,
         &encode_tx,
         audio_wake.as_ref(),
         &mut cap_slot,
         &mut conv_slot,
-    );
+    )
+    .or_else(|e| finish_changed_capture(state, e));
 
     if state.is_cancelled() || run.is_err() {
         pipe.video_done.store(true, Ordering::Release);
@@ -1084,10 +1094,15 @@ fn record(
         return Err(bad("녹화 처리 실패"));
     }
 
-    let frames = run?;
+    // Resolve any in-flight WriteSample before choosing the final PCM boundary.
+    while pipe.pending_video.load(Ordering::Acquire) != 0
+        && !should_abort_encode(state, &pipe)
+        && !encode_handle.is_finished()
+    {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let frames = written_frames(pipe.video_time.load(Ordering::Acquire), i64::from(req.fps));
     pipe.video_frames.store(frames, Ordering::Release);
-    pipe.video_time
-        .store(frames * HNS / i64::from(req.fps), Ordering::Release);
     pipe.video_done.store(true, Ordering::Release);
     // Join nk-audio first so its final WASAPI drain sends all trailing PCM chunks before Finish.
     if let Some(aw) = audio_worker.as_mut() {
@@ -1126,6 +1141,27 @@ fn record(
         duration_ms: (frames * 1000 / i64::from(req.fps)) as u64,
         has_audio: sound,
     })
+}
+
+fn written_frames(end: i64, fps: i64) -> i64 {
+    // Video timestamps are truncated to 100 ns on submission.
+    (end * fps + HNS - 1) / HNS
+}
+
+// Only called once the first frame has already been accepted by the writer.
+fn finish_changed_capture(state: &Shared, error: Error) -> Result<()> {
+    if error.code() != E_CAPTURE_CHANGED {
+        return Err(error);
+    }
+    state
+        .warnings
+        .lock()
+        .pending
+        .push(("capture", CAPTURE_CHANGED.to_string()));
+    let mut clock = state.clock.lock();
+    clock.pause(now());
+    clock.stopped = true;
+    Ok(())
 }
 
 fn update_audio(state: &Shared, mic_wanted: bool, system_wanted: bool, mixer: &Mixer) {
@@ -1300,6 +1336,66 @@ fn submit_video_frame(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Recovery {
+    Recovered,
+    Stopped,
+    Cancelled,
+}
+
+fn recovery_wait(
+    state: &Shared,
+    pipe: &PipeSync,
+    rx: &mpsc::Receiver<Signal>,
+    duration: Duration,
+) -> Result<Option<Recovery>> {
+    let deadline = Instant::now() + duration;
+    loop {
+        if state.is_cancelled() {
+            return Ok(Some(Recovery::Cancelled));
+        }
+        if pipe.encode_failed.load(Ordering::Acquire) || pipe.encode_abort.load(Ordering::Acquire) {
+            return Err(pipe.take_error().unwrap_or_else(|| bad("녹화 처리 실패")));
+        }
+        if state.clock.lock().stopped {
+            return Ok(Some(Recovery::Stopped));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        // End and Cancel wake the wait immediately. Poll encoder errors as well.
+        match rx.recv_timeout(remaining.min(Duration::from_millis(15))) {
+            Ok(Signal::End) => return Ok(Some(Recovery::Stopped)),
+            Ok(Signal::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                state.cancelled.store(true, Ordering::Release);
+                return Ok(Some(Recovery::Cancelled));
+            }
+            Ok(Signal::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+fn wait_for_recovery_frame(
+    mut refresh: impl FnMut() -> Result<bool>,
+    wait: impl Fn(Duration) -> Result<Option<Recovery>>,
+) -> Result<Option<Recovery>> {
+    let opened = Instant::now();
+    let mut delay = Duration::ZERO;
+    loop {
+        if let Some(outcome) = wait(delay)? {
+            return Ok(Some(outcome));
+        }
+        if refresh()? {
+            return wait(Duration::ZERO);
+        }
+        if opened.elapsed() >= Duration::from_secs(1) {
+            return Err(bad("화면 프레임을 받을 수 없음"));
+        }
+        delay = Duration::from_millis(2);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn recover_tdr(
     tdr: &mut TdrRecovery,
@@ -1307,13 +1403,18 @@ fn recover_tdr(
     req: &RecordRequest,
     state: &Arc<Shared>,
     wake: &mpsc::Sender<Signal>,
-    orig_dim: (u32, u32),
+    rx: &mpsc::Receiver<Signal>,
+    stream: &StreamGeometry,
     gpu_manager: Option<&(IMFDXGIDeviceManager, u32)>,
     pipe: &PipeSync,
     encode_tx: &mpsc::SyncSender<EncodeMsg>,
     cap_slot: &mut Option<Capture>,
     conv_slot: &mut Option<Converter>,
-) -> Result<()> {
+) -> Result<Recovery> {
+    let wait = |duration| recovery_wait(state, pipe, rx, duration);
+    if let Some(outcome) = wait(Duration::ZERO)? {
+        return Ok(outcome);
+    }
     // Advance TDR generation first so nk-encode immediately discards stale pre-TDR frames
     // and never triggers a duplicate rebuild from old-device WriteSample errors.
     let new_gen = pipe.tdr_generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1330,38 +1431,27 @@ fn recover_tdr(
             tdr.max_attempts,
             TDR_BACKOFF.as_millis()
         );
-        for _ in 0..10 {
-            if should_abort_encode(state, pipe) {
-                return Ok(());
-            }
-            thread::sleep(TDR_BACKOFF / 10);
+        if let Some(outcome) = wait(TDR_BACKOFF)? {
+            return Ok(outcome);
         }
         match Capture::open_for_stream(
             &req.target,
             req.cursor,
-            Some(orig_dim),
+            Some(stream),
             make_closed_callback(state, wake),
         ) {
             Ok(mut new_cap) => {
-                let mut refresh_err = None;
-                let wait = Instant::now();
-                while wait.elapsed() < Duration::from_secs(1) {
-                    if should_abort_encode(state, pipe) {
-                        return Ok(());
+                match wait_for_recovery_frame(|| new_cap.refresh(), wait) {
+                    Ok(None) => {}
+                    Ok(Some(outcome)) => return Ok(outcome),
+                    Err(e) if e.code() == E_CAPTURE_CHANGED || should_abort_encode(state, pipe) => {
+                        return Err(e);
                     }
-                    match new_cap.refresh() {
-                        Ok(true) => break,
-                        Ok(false) => thread::sleep(Duration::from_millis(2)),
-                        Err(e) => {
-                            log::warn!("GPU TDR 재구축 초기 프레임 대기 중 오류 — 재시도: {e}");
-                            refresh_err = Some(e);
-                            break;
-                        }
+                    Err(e) => {
+                        log::warn!("GPU TDR 재구축 초기 프레임 대기 중 오류 — 재시도: {e}");
+                        last_err = e;
+                        continue;
                     }
-                }
-                if let Some(e) = refresh_err {
-                    last_err = e;
-                    continue;
                 }
                 let rebuilt = if let Some((manager, token)) = gpu_manager {
                     match Gpu::with_manager(&new_cap, req.fps, manager.clone(), *token) {
@@ -1376,7 +1466,7 @@ fn recover_tdr(
                                 pipe,
                             ) {
                                 if state.is_cancelled() {
-                                    return Ok(());
+                                    return Ok(Recovery::Cancelled);
                                 }
                                 return Err(pipe
                                     .take_error()
@@ -1415,17 +1505,21 @@ fn recover_tdr(
                             "GPU TDR recovered (attempt {attempt}/{}, gen={new_gen})",
                             tdr.max_attempts
                         );
-                        return Ok(());
+                        return Ok(Recovery::Recovered);
                     }
                     Err(e) => {
                         last_err = e;
                     }
                 }
             }
+            Err(e) if e.code() == E_CAPTURE_CHANGED => return Err(e),
             Err(e) => {
                 last_err = e;
             }
         }
+    }
+    if let Some(outcome) = wait(Duration::ZERO)? {
+        return Ok(outcome);
     }
     pipe.tdr_exhausted.store(true, Ordering::Release);
     Err(last_err)
@@ -1469,14 +1563,14 @@ fn capture_loop(
     state: &Arc<Shared>,
     rx: &mpsc::Receiver<Signal>,
     wake: &mpsc::Sender<Signal>,
-    orig_dim: (u32, u32),
+    stream: &StreamGeometry,
     sound: bool,
     pipe: &PipeSync,
     encode_tx: &mpsc::SyncSender<EncodeMsg>,
     audio_wake: Option<&mpsc::SyncSender<()>>,
     cap_slot: &mut Option<Capture>,
     conv_slot: &mut Option<Converter>,
-) -> Result<i64> {
+) -> Result<()> {
     let fps = i64::from(req.fps);
     let max_queued = u64::from(req.fps).saturating_mul(2).max(16);
     let gpu_manager = conv_slot.as_ref().and_then(Converter::manager_with_token);
@@ -1493,10 +1587,11 @@ fn capture_loop(
     };
     let mut previous = None;
     let mut sync = CaptureSync::default();
+    let mut tdr_error = None;
 
     loop {
         if state.is_cancelled() {
-            return Ok(frames);
+            return Ok(());
         }
         if pipe.encode_failed.load(Ordering::Acquire) {
             return Err(pipe.take_error().unwrap_or_else(|| bad("녹화 처리 실패")));
@@ -1505,22 +1600,30 @@ fn capture_loop(
             && pipe.tdr_requested_gen.load(Ordering::Acquire)
                 > pipe.tdr_generation.load(Ordering::Acquire)
         {
-            recover_tdr(
+            tdr_error.get_or_insert_with(|| bad("그래픽 장치 초기화 실패"));
+        }
+        if let Some(reason) = tdr_error.take() {
+            match recover_tdr(
                 &mut tdr,
-                bad("그래픽 장치 초기화 실패"),
+                reason,
                 req,
                 state,
                 wake,
-                orig_dim,
+                rx,
+                stream,
                 gpu_manager.as_ref(),
                 pipe,
                 encode_tx,
                 cap_slot,
                 conv_slot,
-            )?;
-            sync.changed = true;
-            previous = None;
-            continue;
+            )? {
+                Recovery::Recovered => {
+                    sync.changed = true;
+                    previous = None;
+                    continue;
+                }
+                Recovery::Stopped | Recovery::Cancelled => return Ok(()),
+            }
         }
         let mut clock = state.clock.lock().clone();
         let t = now();
@@ -1555,25 +1658,14 @@ fn capture_loop(
                 })
             };
             if let Err(e) = refresh_res {
+                if e.code() == E_CAPTURE_CHANGED {
+                    return Err(e);
+                }
                 let is_tdr = cap_slot
                     .as_ref()
                     .is_some_and(|cap| capture::is_device_removed(&e, &cap.dev));
                 if is_tdr {
-                    recover_tdr(
-                        &mut tdr,
-                        e,
-                        req,
-                        state,
-                        wake,
-                        orig_dim,
-                        gpu_manager.as_ref(),
-                        pipe,
-                        encode_tx,
-                        cap_slot,
-                        conv_slot,
-                    )?;
-                    sync.changed = true;
-                    previous = None;
+                    tdr_error = Some(e);
                     continue;
                 }
                 return Err(e);
@@ -1585,7 +1677,6 @@ fn capture_loop(
         };
         if frames * HNS / fps < elapsed {
             let mut congested = false;
-            let mut tdr_error: Option<Error> = None;
 
             if !stopping
                 && !clock.paused()
@@ -1607,8 +1698,6 @@ fn capture_loop(
                 ) {
                     SubmitOutcome::Sent => {
                         frames += 1;
-                        pipe.video_frames.store(frames, Ordering::Release);
-                        pipe.video_time.store(frames * HNS / fps, Ordering::Release);
                         previous = marker;
                         sync.mark_encoded();
                     }
@@ -1645,8 +1734,6 @@ fn capture_loop(
                     SubmitOutcome::Sent => {
                         frames += 1;
                         catchup += 1;
-                        pipe.video_frames.store(frames, Ordering::Release);
-                        pipe.video_time.store(frames * HNS / fps, Ordering::Release);
                     }
                     SubmitOutcome::Congested => {
                         congested = true;
@@ -1681,8 +1768,6 @@ fn capture_loop(
                 ) {
                     SubmitOutcome::Sent => {
                         frames += 1;
-                        pipe.video_frames.store(frames, Ordering::Release);
-                        pipe.video_time.store(frames * HNS / fps, Ordering::Release);
                         if need_fresh {
                             previous = marker;
                             sync.mark_encoded();
@@ -1697,27 +1782,12 @@ fn capture_loop(
                 }
             }
 
-            if let Some(e) = tdr_error {
-                recover_tdr(
-                    &mut tdr,
-                    e,
-                    req,
-                    state,
-                    wake,
-                    orig_dim,
-                    gpu_manager.as_ref(),
-                    pipe,
-                    encode_tx,
-                    cap_slot,
-                    conv_slot,
-                )?;
-                sync.changed = true;
-                previous = None;
+            if tdr_error.is_some() {
                 continue;
             }
         }
         if state.is_cancelled() {
-            return Ok(frames);
+            return Ok(());
         }
         if !stopping
             && frames - flushed >= fps * FLUSH_INTERVAL_SECS
@@ -1726,7 +1796,7 @@ fn capture_loop(
             flushed = frames;
         }
         if stopping {
-            return Ok(frames);
+            return Ok(());
         }
         let wait = if clock.paused() {
             Duration::from_millis(if sound { 40 } else { 100 })
@@ -1742,7 +1812,7 @@ fn capture_loop(
             }
         }
         if cancelled {
-            return Ok(frames);
+            return Ok(());
         }
     }
 }
@@ -1926,6 +1996,15 @@ mod tests {
         };
         assert_eq!(capture::region_offset(r, m).unwrap(), (100, 100));
         r.x = -640;
+        assert!(capture::region_offset(r, m).is_err());
+        // An odd crop may end exactly at both exclusive display boundaries.
+        r.x = -641;
+        r.y = 619;
+        assert_eq!(capture::region_offset(r, m).unwrap(), (1279, 719));
+        r.y += 1;
+        assert!(capture::region_offset(r, m).is_err());
+        r.y -= 1;
+        r.x += 1;
         assert!(capture::region_offset(r, m).is_err());
     }
 
@@ -2468,6 +2547,82 @@ mod tests {
     }
 
     #[test]
+    fn recovery_distinguishes_stop_cancel_and_encoder_failure() {
+        let state = Shared::default();
+        let pipe = PipeSync::default();
+        let (tx, rx) = mpsc::channel();
+        let wait = |duration| recovery_wait(&state, &pipe, &rx, duration);
+        assert_eq!(wait(Duration::ZERO).unwrap(), None);
+        tx.send(Signal::Wake).unwrap();
+        tx.send(Signal::End).unwrap();
+        assert_eq!(wait(TDR_BACKOFF).unwrap(), Some(Recovery::Stopped));
+        assert!(!state.is_cancelled());
+        state.clock.lock().stopped = true;
+        assert_eq!(wait(Duration::ZERO).unwrap(), Some(Recovery::Stopped));
+        pipe.record_error(Error::from(E_FAIL));
+        assert_eq!(wait(Duration::ZERO).unwrap_err().code(), E_FAIL);
+        state.cancelled.store(true, Ordering::Release);
+        assert_eq!(wait(Duration::ZERO).unwrap(), Some(Recovery::Cancelled));
+        let state = Shared::default();
+        tx.send(Signal::Cancel).unwrap();
+        assert_eq!(
+            recovery_wait(&state, &PipeSync::default(), &rx, Duration::from_millis(2)).unwrap(),
+            Some(Recovery::Cancelled)
+        );
+        assert!(state.is_cancelled());
+    }
+
+    #[test]
+    fn stop_during_tdr_first_frame_wait_does_not_poll_again() {
+        let state = Shared::default();
+        let pipe = PipeSync::default();
+        let (tx, rx) = mpsc::channel();
+        let mut polls = 0;
+        let outcome = wait_for_recovery_frame(
+            || {
+                polls += 1;
+                state.clock.lock().stopped = true;
+                tx.send(Signal::End).unwrap();
+                Ok(false)
+            },
+            |delay| recovery_wait(&state, &pipe, &rx, delay),
+        )
+        .unwrap();
+        assert_eq!(outcome, Some(Recovery::Stopped));
+        assert_eq!(polls, 1);
+        assert!(!state.is_cancelled());
+        assert!(!pipe.encode_abort.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn changed_capture_only_finishes_after_start_and_preserves_audio_boundary() {
+        let state = Shared::default();
+        assert_eq!(user_error(capture_changed()), CAPTURE_CHANGED);
+        assert!(finish_changed_capture(&state, Error::from(E_FAIL)).is_err());
+        assert!(!state.clock.lock().stopped);
+        assert!(state.warnings.lock().pending.is_empty());
+        state.clock.lock().resume(now());
+        finish_changed_capture(&state, capture_changed()).unwrap();
+        assert!(state.clock.lock().stopped);
+        assert!(!state.is_cancelled());
+        assert_eq!(
+            state.warnings.lock().pending,
+            vec![("capture", CAPTURE_CHANGED.to_string())]
+        );
+        for fps in [15, 24, 30, 60] {
+            for frames in [1, 2, 300, 10001] {
+                let end = frames * HNS / fps;
+                let written = written_frames(end, fps);
+                assert_eq!(written, frames);
+                assert_eq!(
+                    audio_until_samples(end + HNS, end, true, written, fps),
+                    frames * RATE / fps
+                );
+            }
+        }
+    }
+
+    #[test]
     fn tdr_recovery_bounds_retries_and_tracks_exhaustion() {
         let mut tdr = TdrRecovery::new(MAX_TDR_RETRIES);
         assert_eq!(MAX_TDR_RETRIES, 3);
@@ -2713,6 +2868,7 @@ mod tests {
         }
         assert_eq!(pipe.pending_video.load(Ordering::Acquire), 0);
         assert_eq!(sink_state.video_calls.load(Ordering::Acquire), 0);
+        assert_eq!(pipe.video_time.load(Ordering::Acquire), 0);
         assert!(sink_state.next_video_err.lock().is_some());
         assert!(!pipe.tdr_needed.load(Ordering::Acquire));
 
@@ -2733,6 +2889,7 @@ mod tests {
 
         assert_eq!(sink_state.reset_calls.load(Ordering::Acquire), 1);
         assert_eq!(sink_state.video_calls.load(Ordering::Acquire), 1);
+        assert_eq!(pipe.video_time.load(Ordering::Acquire), 666_666);
         assert_eq!(pipe.pending_video.load(Ordering::Acquire), 0);
         assert!(!pipe.tdr_needed.load(Ordering::Acquire));
         assert!(sink_state.finished.load(Ordering::Acquire));

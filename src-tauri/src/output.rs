@@ -1,5 +1,5 @@
 use crate::i18n::Language;
-use crate::state::{self, Shell};
+use crate::state::{self, ExportKind, Shell};
 use nk_output::files;
 use nk_types::*;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,12 @@ fn encode(
     trim: Option<(u64, u64)>,
     cancel: Option<&AtomicBool>,
 ) -> AppResult<ClipResult> {
+    let kind = app
+        .state::<Shell>()
+        .session
+        .lock()
+        .active_export_kind
+        .ok_or("작업 처리 실패")?;
     let opts = FinalizeOpts {
         format,
         fps: state::fps(settings, format),
@@ -41,9 +47,7 @@ fn encode(
         &|progress| {
             let _ = app.emit(
                 "saving",
-                SavingProgress {
-                    progress: progress.clamp(0., 1.),
-                },
+                serde_json::json!({"progress": progress.clamp(0., 1.), "kind": kind.as_str()}),
             );
         },
         cancel,
@@ -65,7 +69,11 @@ pub fn save_raw(
     let local_guard = if cancel.is_none() {
         let shell = app.state::<Shell>();
         let mut s = shell.session.lock();
-        Some(ExportCancelGuard::install(app, &mut s))
+        Some(ExportCancelGuard::install(
+            app,
+            &mut s,
+            ExportKind::Recording,
+        ))
     } else {
         None
     };
@@ -142,6 +150,16 @@ pub fn save_raw(
     Ok(clip)
 }
 
+fn on_export_error(scope: Option<&str>, cancelled: bool) -> state::IdlePill {
+    if scope == Some("trim") {
+        state::IdlePill::Keep
+    } else if cancelled {
+        state::IdlePill::Mode
+    } else {
+        state::IdlePill::Notice
+    }
+}
+
 pub fn finish(
     app: &AppHandle,
     result: AppResult<ClipResult>,
@@ -216,9 +234,17 @@ pub fn finish(
                 for path in [&clip.path, &clip.raw_path, &clip.poster_path] {
                     let _ = app.asset_protocol_scope().allow_file(path);
                 }
-                shell.session.lock().view.last_clip = Some(clip.clone());
+                let warning = {
+                    let mut s = shell.session.lock();
+                    s.view.last_clip = Some(clip.clone());
+                    s.capture_warning.take()
+                };
                 state::set_idle_show_pill(app, true);
                 let _ = app.emit("clip-ready", &clip);
+                // The pill clears notices when handling clip-ready.
+                if let Some(message) = warning {
+                    state::error(app, "capture", message);
+                }
                 Ok(clip)
             }
         }
@@ -226,13 +252,13 @@ pub fn finish(
             if quit_after_save {
                 shell.session.lock().view.phase = Phase::Idle;
             } else {
-                state::set_idle_show_pill(app, false);
+                state::reset_idle(app, on_export_error(error_scope, true));
             }
             Err(e)
         }
         Err(e) => {
             shell.session.lock().quit_after_save = false;
-            state::set_idle_show_pill(app, true);
+            state::reset_idle(app, on_export_error(error_scope, false));
             let (code, detail) = if e.contains("파일이 다른 프로그램에서 사용 중") {
                 ("file-in-use", "파일이 다른 프로그램에서 사용 중")
             } else if e.starts_with("저장 폴더") {
@@ -255,7 +281,8 @@ pub(crate) struct ExportCancelGuard {
 }
 
 impl ExportCancelGuard {
-    pub(crate) fn install(app: &AppHandle, s: &mut state::Session) -> Self {
+    pub(crate) fn install(app: &AppHandle, s: &mut state::Session, kind: ExportKind) -> Self {
+        s.active_export_kind = Some(kind);
         let token = Arc::new(AtomicBool::new(false));
         s.active_export_cancel = Some(token.clone());
         Self {
@@ -278,6 +305,7 @@ impl Drop for ExportCancelGuard {
             .is_some_and(|cur| Arc::ptr_eq(cur, &self.token))
         {
             s.active_export_cancel = None;
+            s.active_export_kind = None;
         }
     }
 }
@@ -309,7 +337,7 @@ impl Drop for ExportPhaseGuard {
             let shell = self.app.state::<Shell>();
             let _guard = shell.actions.lock();
             shell.session.lock().quit_after_save = false;
-            state::set_idle_show_pill(&self.app, true);
+            state::reset_idle(&self.app, on_export_error(self.error_scope, false));
             state::error_in(
                 &self.app,
                 self.error_scope,
@@ -342,7 +370,12 @@ pub fn export(app: &AppHandle, job: Export) -> AppResult<ClipResult> {
             ));
         }
         s.view.phase = Phase::Saving;
-        let cancel_guard = ExportCancelGuard::install(app, &mut s);
+        let kind = match &job {
+            Export::Trim(..) => ExportKind::Trim,
+            Export::Mp4 => ExportKind::Mp4,
+            Export::Recovery => ExportKind::Recovery,
+        };
+        let cancel_guard = ExportCancelGuard::install(app, &mut s, kind);
         let v = s.view.clone();
         drop(s);
         state::publish(app);
@@ -464,4 +497,17 @@ pub fn discard(app: &AppHandle) -> AppResult<()> {
         state::publish(app);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{on_export_error, state::IdlePill};
+
+    #[test]
+    fn trim_errors_and_cancellation_keep_existing_visibility() {
+        assert_eq!(on_export_error(Some("trim"), false), IdlePill::Keep);
+        assert_eq!(on_export_error(Some("trim"), true), IdlePill::Keep);
+        assert_eq!(on_export_error(None, false), IdlePill::Notice);
+        assert_eq!(on_export_error(None, true), IdlePill::Mode);
+    }
 }

@@ -1,0 +1,272 @@
+{
+  "title": [
+    "Noknok Setup",
+    "Noknok 설치",
+    "Noknok セットアップ",
+    "安装 Noknok"
+  ],
+  "language": [
+    "Language",
+    "언어",
+    "言語",
+    "语言"
+  ],
+  "close": [
+    "Close",
+    "닫기",
+    "閉じる",
+    "关闭"
+  ],
+  "pauseMotion": [
+    "Pause aperture animation",
+    "뷰파인더 애니메이션 일시정지",
+    "ビューファインダーの動きを一時停止",
+    "暂停取景器动画"
+  ],
+  "playMotion": [
+    "Play aperture animation",
+    "뷰파인더 애니메이션 재생",
+    "ビューファインダーの動きを再生",
+    "播放取景器动画"
+  ],
+  "hudReady": [
+    "REC READY",
+    "녹화 준비",
+    "録画準備完了",
+    "准备就绪"
+  ],
+  "hudBusy": [
+    "INSTALLING",
+    "설치 진행 중",
+    "インストール中",
+    "正在安装"
+  ],
+  "hudDone": [
+    "READY TO RECORD",
+    "설치 완료",
+    "準備完了",
+    "安装完成"
+  ],
+  "hudError": [
+    "CHECK SETUP",
+    "확인 필요",
+    "確認が必要",
+    "需要检查"
+  ],
+  "hudSpecs": [
+    "100% LOCAL · GIF · WEBP · MP4",
+    "100% 로컬 · GIF · WEBP · MP4",
+    "100% ローカル · GIF · WEBP · MP4",
+    "100% 本地 · GIF · WEBP · MP4"
+  ],
+  "subtitle": [
+    "Offline Windows screen recorder — instant GIF, WebP & MP4",
+    "GIF·WebP·MP4 오프라인 화면 녹화 · 정지 즉시 자동 저장",
+    "GIF・WebP・MP4 オフライン画面録画・停止と同時に保存",
+    "离线 Windows 录屏工具 · 即刻保存 GIF / WebP / MP4"
+  ],
+  "upgradeKeep": [
+    "Your existing recordings & settings are preserved.",
+    "기존 녹화 파일과 설정은 그대로 유지돼요.",
+    "既存の録画データと設定はそのまま保持されます。",
+    "现有录屏文件与设置将原样保留。"
+  ],
+  "autostart": [
+    "Start when signing in to Windows",
+    "Windows 로그인 시 자동 시작",
+    "Windows サインイン時に自動起動",
+    "登录 Windows 时自动启动"
+  ],
+  "desktop": [
+    "Create a desktop shortcut",
+    "바탕 화면에 바로가기 만들기",
+    "デスクトップにショートカットを作成",
+    "创建桌面快捷方式"
+  ],
+  "location": [
+    "Install location",
+    "설치 위치",
+    "インストール先",
+    "安装位置"
+  ],
+  "browse": [
+    "Change",
+    "변경",
+    "変更",
+    "更改"
+  ],
+  "pathInvalid": [
+    "Choose a standard local folder outside Windows system directories.",
+    "Windows 시스템 폴더가 아닌 일반 로컬 경로를 선택해 주세요.",
+    "Windows システム領域以外のローカルフォルダーを選択してください。",
+    "请选择 Windows 系统目录之外的本地文件夹。"
+  ],
+  "installButton": [
+    "Install Noknok",
+    "Noknok 설치",
+    "Noknok をインストール",
+    "安装 Noknok"
+  ],
+  "upgradeButton": [
+    "Update Noknok",
+    "Noknok 업데이트",
+    "Noknok をアップデート",
+    "更新 Noknok"
+  ],
+  "notices": [
+    "shrimpdev · GPL-3.0",
+    "shrimpdev · GPL-3.0",
+    "shrimpdev · GPL-3.0",
+    "shrimpdev · GPL-3.0"
+  ],
+  "licenseHeading": [
+    "License & Open Source Notices",
+    "라이선스 및 오픈소스 고지",
+    "ライセンスとオープンソース表記",
+    "许可证与开源声明"
+  ],
+  "back": [
+    "Back",
+    "뒤로",
+    "戻る",
+    "返回"
+  ],
+  "step": [
+    "Step {n} of 3",
+    "설치 단계 {n} / 3",
+    "ステップ {n} / 3",
+    "第 {n} 步，共 3 步"
+  ],
+  "verify": [
+    "Verifying installer package…",
+    "설치 파일 무결성 확인 중…",
+    "パッケージを検証しています…",
+    "正在校验安装包完整性…"
+  ],
+  "install": [
+    "Installing Noknok…",
+    "Noknok 설치 중…",
+    "Noknok をインストールしています…",
+    "正在安装 Noknok…"
+  ],
+  "options": [
+    "Applying shortcuts & startup…",
+    "바로가기 및 자동 시작 적용 중…",
+    "ショートカットと自動起動を設定中…",
+    "正在应用快捷方式与开机启动…"
+  ],
+  "check": [
+    "Verify",
+    "검증",
+    "検証",
+    "校验"
+  ],
+  "setup": [
+    "Install",
+    "설치",
+    "インストール",
+    "安装"
+  ],
+  "finish": [
+    "Options",
+    "설정",
+    "設定",
+    "设置"
+  ],
+  "done": [
+    "Installation complete",
+    "Noknok 설치가 완료됐어요",
+    "インストールが完了しました",
+    "Noknok 安装完成"
+  ],
+  "upgraded": [
+    "Update complete",
+    "Noknok 업데이트가 완료됐어요",
+    "アップデートが完了しました",
+    "Noknok 更新完成"
+  ],
+  "complete": [
+    "Noknok is ready. Launch now or press Alt+Shift+R anytime to record.",
+    "지금 바로 실행하거나 Alt+Shift+R로 언제든 화면 녹화를 시작할 수 있어요.",
+    "すぐに起動するか、Alt+Shift+R でいつでも画面録画を始められます。",
+    "已准备就绪，可立即启动或随时按 Alt+Shift+R 开始录屏。"
+  ],
+  "completeUpgraded": [
+    "Updated cleanly while keeping all recordings and preferences intact.",
+    "기존 녹화 파일과 설정을 그대로 유지한 채 최신 버전으로 업데이트했어요.",
+    "既存の録画と設定を保持したまま最新バージョンへ更新しました。",
+    "已保留全部现有录屏与偏好设置，顺利更新至最新版本。"
+  ],
+  "launch": [
+    "Launch Noknok",
+    "Noknok 실행",
+    "Noknok を起動",
+    "启动 Noknok"
+  ],
+  "errorTitle": [
+    "Setup needs attention",
+    "설치를 확인해 주세요",
+    "セットアップを確認してください",
+    "请检查安装状态"
+  ],
+  "errIntegrity": [
+    "Package verification failed. Download a fresh installer from shrimpdev.win.",
+    "설치 파일 검증에 실패했어요. shrimpdev.win에서 새 설치 파일을 받아 주세요.",
+    "パッケージの検証に失敗しました。shrimpdev.win から再ダウンロードしてください。",
+    "安装包校验失败，请前往 shrimpdev.win 重新下载安装程序。"
+  ],
+  "errExtract": [
+    "Could not unpack installer files. Check free disk space and temporary folder permissions.",
+    "임시 설치 파일을 풀 수 없어요. 디스크 여유 공간과 임시 폴더 권한을 확인해 주세요.",
+    "一時ファイルを展開できませんでした。空き容量と一時フォルダー権限を確認してください。",
+    "无法解压安装文件，请检查磁盘剩余空间和临时文件夹权限。"
+  ],
+  "errInstall": [
+    "Installation did not finish. Close any running Noknok instance and try again.",
+    "설치를 완료하지 못했어요. 실행 중인 Noknok을 종료한 뒤 다시 시도해 주세요.",
+    "インストールを完了できませんでした。起動中の Noknok を終了して再試行してください。",
+    "安装未能完成，请先退出正在运行的 Noknok 后重试。"
+  ],
+  "errConflict": [
+    "Noknok is currently running and locked files could not be updated. Close Noknok and retry.",
+    "Noknok이 실행 중이어서 파일을 바꿀 수 없어요. 트레이에서 Noknok을 끝낸 뒤 다시 시도해 주세요.",
+    "Noknok が起動中のためファイルを更新できません。終了してから再試行してください。",
+    "Noknok 正在运行，无法替换占用文件。请关闭 Noknok 后重试。"
+  ],
+  "errNewer": [
+    "A newer version of Noknok ({from}) is already installed. Downgrading to {to} is blocked.",
+    "더 최신 버전의 Noknok({from})이 이미 설치돼 있어요. {to} 버전으로 다운그레이드할 수 없어요.",
+    "より新しいバージョンの Noknok ({from}) がすでにインストールされています。{to} へのダウングレードはできません。",
+    "已安装更新版本的 Noknok ({from})，无法降级安装 {to}。"
+  ],
+  "errOptions": [
+    "Noknok is installed, but shortcuts or startup could not be updated. Check permissions and retry options.",
+    "Noknok 설치는 끝났지만 바로가기나 자동 시작을 적용하지 못했어요. 설정만 다시 시도해 주세요.",
+    "Noknok のインストールは完了しましたが、ショートカットまたは自動起動の設定に失敗しました。再試行してください。",
+    "Noknok 已安装完成，但未能应用快捷方式或开机启动设置，请重试应用设置。"
+  ],
+  "errLaunch": [
+    "Noknok could not start automatically. Try launching it from the Start menu.",
+    "Noknok을 자동으로 실행하지 못했어요. 시작 메뉴에서 직접 열어 주세요.",
+    "Noknok を自動起動できませんでした。スタートメニューから起動してみてください。",
+    "无法自动启动 Noknok，请尝试从开始菜单手动打开。"
+  ],
+  "errBusy": [
+    "Another Noknok installer is already running. Wait for it to finish and try again.",
+    "다른 Noknok 설치 프로그램이 이미 실행 중이에요. 끝난 뒤 다시 시도해 주세요.",
+    "別の Noknok インストーラーが実行中です。完了後にもう一度お試しください。",
+    "另一个 Noknok 安装程序正在运行，请等待其结束后重试。"
+  ],
+  "retry": [
+    "Try again",
+    "다시 시도",
+    "再試行",
+    "重试"
+  ],
+  "retryOptions": [
+    "Retry applying options",
+    "설정만 다시 적용",
+    "設定のみ再試行",
+    "重试应用设置"
+  ]
+}

@@ -230,6 +230,11 @@ fn entries(v: &AppSnapshot) -> Entries {
         ))
     }
     items.extend([
+        (
+            "show-pill",
+            lang.text("알약 열기").into(),
+            matches!(v.phase, Phase::Idle | Phase::Saving),
+        ),
         ("folder", lang.text("저장 폴더 열기").into(), true),
         ("settings", lang.text("설정…").into(), true),
         ("quit", lang.text("끝내기").into(), true),
@@ -377,6 +382,22 @@ mod tests {
         assert_eq!(tooltip(&snap(Phase::Recording, "zh")), "Noknok · 正在录制");
         assert_eq!(tooltip(&snap(Phase::Paused, "zh")), "Noknok · 已暂停");
         assert_eq!(tooltip(&snap(Phase::Saving, "zh")), "Noknok · 正在保存");
+    }
+
+    #[test]
+    fn show_bar_only_available_outside_capture() {
+        for phase in [
+            Phase::Idle,
+            Phase::Selecting,
+            Phase::Countdown,
+            Phase::Recording,
+            Phase::Paused,
+            Phase::Saving,
+        ] {
+            let items = entries(&snap(phase, "ko"));
+            let show = items.iter().find(|item| item.0 == "show-pill").unwrap();
+            assert_eq!(show.2, matches!(phase, Phase::Idle | Phase::Saving));
+        }
     }
 
     #[test]

@@ -1,605 +1,466 @@
-import {statusText,t} from './shared/i18n.js';
-import {begin,action,invoke,draggable,fileUrl,mb,meter,$} from './shared/api.js';
-import {formatLabels,preferences,formatFields,soundFields} from './shared/preferences.js';
-import {formatShortcutError,setMiddleEllipsis} from './shared/format.js';
-import {icons,iconHtml} from './shared/icons.js';
-const prefs=$('#prefs'), dock=$('#dock');
-prefs.innerHTML=formatFields+soundFields;
-const FOCUS_PANELS=new Set(['prefs','mini','result','menu','recovery']);
-let state, clip, panel='', timer, dragged=false, dragging=false, windowDragging=false, copyPath='', mediaKey='', progress=0, countdownSeconds=0, lastLayout='', saveCancelling=false;
-let meterDesired=false, meterSent=false, meterScheduled=false, meterWork=Promise.resolve();
-function syncMeter(on) {
-  meterDesired=Boolean(on);
-  if (meterScheduled || meterDesired===meterSent) return;
-  meterScheduled=true;
-  meterWork=meterWork.then(async()=>{
-    try {
-      while (meterDesired!==meterSent) {
-        const target=meterDesired;
-        meterSent=target;
-        await action('mic_meter',{on:target});
-      }
-    } finally {
-      meterScheduled=false;
-    }
-  });
-}
-let previewStart=null, attachedTimer, trayAutoShown=false, noticeCode='';
-let inputFocused=false, dropdownOpen=false, customFocused=false;
-let discardConfirming=false, discardTimer;
-// The "click to open · drag to attach" caption is shown until the user has opened or dragged a clip once;
-// after that it lives only in the preview's tooltip and aria-describedby.
-const HELP_KEY='noknok:preview-help-learned';
-let previewHelpLearned=false;
-try {previewHelpLearned=localStorage.getItem(HELP_KEY)==='1';} catch {}
-function learnPreviewHelp() {
-  if (previewHelpLearned) return;
-  previewHelpLearned=true;
-  try {localStorage.setItem(HELP_KEY,'1');} catch {}
-  $('#preview-help').hidden=true;
-}
-function wantsInputFocus() {
-  return FOCUS_PANELS.has(panel) || dropdownOpen || customFocused;
-}
-function setInputFocus(active) {
-  if (inputFocused===active) return;
-  inputFocused=active;
-  return action('pill_input_focus',{active});
-}
-const syncPrefs=preferences(prefs,{
-  onCustomFocus: active => {
-    customFocused=active;
-    if (active) { clearTimeout(timer); return setInputFocus(true); }
-    if (!wantsInputFocus()) setInputFocus(false);
-    scheduleFold();
-  },
-  onDropdownToggle: open => {
-    dropdownOpen=open;
-    if (open) { clearTimeout(timer); return setInputFocus(true); }
-    if (!wantsInputFocus()) setInputFocus(false);
-    scheduleFold();
-  }
-});
+// Fixed ultra-compact capsule bar. Panels and notices live in the separate popover window,
+// right-click opens the native Win32 menu, and Idle <-> Saving share one fixed grid cell.
+import {t} from './shared/i18n.js';
+import {begin, action, invoke, draggable, mb, mock, $} from './shared/api.js';
+import {formatLabels} from './shared/preferences.js';
+import {displayShortcut} from './shared/format.js';
+import {icons, setIcon} from './shared/icons.js';
+import {clampScale, stepScale, scaleSender} from './shared/scale.js';
+
 icons();
-const pill=$('#pill');
-pill.addEventListener('click',e=>{
-  if (panel==='menu' && !e.target.closest('button')) changePanel('');
-});
-pill.addEventListener('pointerdown',e=>{
-  if (e.button===0 && !e.target.closest('button, input, select, a')) {
-    clearEdgeTimers();
-  }
-},true);
+const layer = $('#pill-layer'), dock = $('#dock'), pill = $('#pill'), edgeHandle = $('#edge-handle');
+
+let state = null, windowDragging = false, pointerInDock = false;
+let progress = 0, saveCancelling = false, opBusy = false;
+// Last "popover-view" from native: open panel, notice state, and placement side.
+let pop = {gen: -1, panel: '', notice: false, visible: false, below: false};
+
+// ---------- Free 2D dragging & native right-click menu ----------
 draggable(pill);
-function hasDockFocus() {
-  return document.hasFocus() && Boolean(dock.querySelector(':focus-visible'));
+document.addEventListener('contextmenu', e => e.preventDefault());
+pill.addEventListener('contextmenu', () => {
+  if (!windowDragging) action('show_pill_menu');
+});
+
+// ---------- Render ----------
+function show(el, on) {
+  el.classList.toggle('out', !on);
+  el.inert = !on;
 }
-function maybeHideTray() {
-  if (trayAutoShown && state?.settings.hideMode==='tray' && !panel && $('#notice').hidden) {
-    trayAutoShown=false;
-    action('pill_tray_hide');
-  }
-}
-function scheduleFold() {
-  clearTimeout(timer);
-  if (dragging || windowDragging || dropdownOpen || customFocused || dock.matches(':hover') || hasDockFocus()) return;
-  if (panel==='result') timer=setTimeout(()=>changePanel(''),18000);
-  else if (panel==='prefs' || panel==='mini') timer=setTimeout(()=>changePanel(''),4000);
-  else if (panel==='menu') timer=setTimeout(()=>changePanel(''),2500);
-}
-function changePanel(name,{focus=true}={}) {
-  panel=name;
-  if (panel!=='prefs') {dropdownOpen=false;customFocused=false;}
-  if (focus && FOCUS_PANELS.has(panel)) setInputFocus(true);
-  else if ((!focus || !wantsInputFocus()) && inputFocused) setInputFocus(false);
-  render();
-  scheduleFold();
-  if (!panel) maybeHideTray();
-}
-function setClip(next) {
-  if (!next || next.path!==clip?.path) copyPath='';
-  clip=next;
-}
-function formatDuration(ms) {
-  const sec=Math.max(0,Math.round((ms || 0)/1000));
-  return Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');
-}
-function previewMetaText(c) {
-  const parts=[];
-  if (Number.isFinite(c?.durationMs)) parts.push(formatDuration(c.durationMs));
-  if (c?.width>0 && c?.height>0) parts.push(c.width+'×'+c.height);
-  return parts.join(' · ');
-}
-function releaseLive(media=$('#preview')) {
-  if (!media) return;
-  const live=media.querySelector('.live');
-  if (live) {
-    if (live.tagName==='VIDEO') { live.pause(); live.removeAttribute('src'); live.load(); }
-    live.remove();
-  }
-  const still=media.querySelector('img:not(.live)');
-  if (still) still.hidden=false;
-}
-function renderPreview() {
-  const visible=panel==='result'||panel==='mini';
-  const version=clip ? [clip.revision || 0,clip.bytes,clip.durationMs].join('-') : '';
-  const key=clip&&visible ? [clip.path,clip.posterPath,version,clip.width || 0,clip.height || 0].join('|'):'';
-  if (mediaKey===key) {
-    const still=$('#preview img');
-    if(still) still.alt=t('pill.preview');
-    return;
-  }
-  mediaKey=key;
-  const media=$('#preview');
-  releaseLive(media);
-  media.replaceChildren();
-  if (!key) return;
-  // Memory/CPU: show the small poster PNG; decode the saved media only while hovered.
-  const still=document.createElement('img');
-  still.alt=t('pill.preview');still.draggable=false;
-  still.src=fileUrl(clip.posterPath||clip.path,version);media.append(still);
-  const metaText=previewMetaText(clip);
-  let meta=null;
-  if (metaText) {
-    meta=document.createElement('span');
-    meta.id='preview-meta';
-    meta.textContent=metaText;
-    media.append(meta);
-  }
-  const play=()=>{
-    if (media.querySelector('.live')) return;
-    const el=document.createElement(clip.format==='mp4'?'video':'img');
-    el.className='live';
-    if (el.tagName==='VIDEO') {el.muted=true;el.loop=true;el.autoplay=true;el.playsInline=true;}
-    else {el.alt='';el.draggable=false;}
-    el.src=fileUrl(clip.path,version);
-    el.addEventListener(el.tagName==='VIDEO'?'loadeddata':'load',()=>{if(el.isConnected)still.hidden=true;},{once:true});
-    if (meta && meta.isConnected) media.insertBefore(el,meta);
-    else media.append(el);
-  };
-  const stop=()=>{releaseLive(media);still.hidden=false;};
-  media.onmouseenter=play;media.onmouseleave=stop;
-}
+
 function render() {
   if (!state) return;
-  const idle=state.phase==='idle',s=state.settings;
-  if(!idle) {panel='';dropdownOpen=false;customFocused=false;}
-  if (!wantsInputFocus() && inputFocused) setInputFocus(false);
-  for(const id of ['record','format','expand']) $('#'+id).hidden=!idle;
-  if(panel==='result')$('#format').hidden=$('#expand').hidden=true;
-  $('#fold').hidden=panel!=='result';
-  const saving=state.phase==='saving';
-  $('#phase').hidden=idle;
-  $('#phase').toggleAttribute('data-paused',state.phase==='paused');
-  $('#phase').toggleAttribute('data-saving',saving);
-  $('#phase .dot').hidden=!['recording','paused'].includes(state.phase);
-  $('#phase strong').textContent=({recording:t('recording'),paused:t('paused'),saving:t('saving',{percent:progress}),countdown:countdownSeconds>0?t('preparing')+' · '+countdownSeconds:t('preparing'),selecting:t('selecting')})[state.phase] || '';
-  if (!saving) saveCancelling=false;
-  $('#cancel-save').hidden=!saving;
-  $('#cancel-save').disabled=saveCancelling;
-  const formatText=formatLabels[state.effectiveFormat]+(s.targetBytes?' · '+mb(s.targetBytes):'');
-  $('#format-value').textContent=formatText;
-  // WCAG 2.5.3: the accessible name starts with the visible value.
-  $('#format').setAttribute('aria-label',formatText+' · '+t('pill.prefs'));
-  $('#format').setAttribute('aria-expanded',panel==='prefs');
-  $('#expand').setAttribute('aria-expanded',['mini','result','recovery'].includes(panel));
-  const expandLabel=clip?t('pill.expandTip'):t('pill.mini');
-  $('#expand').title=expandLabel;
-  $('#expand').setAttribute('aria-label',expandLabel);
-  $('#panel').hidden=!panel;
-  prefs.hidden=panel!=='prefs';
-  $('#result').hidden=!clip || !['result','mini'].includes(panel);
-  $('#mini').hidden=panel!=='mini';
-  $('#menu').hidden=panel!=='menu';
-  $('#recovery').hidden=!state.recovery || !['recovery','mini','result'].includes(panel);
-  const copyIsPrimary=panel==='result' && clip && !clip.copied && copyPath!==clip.path && $('#recovery').hidden;
-  $('#copy').classList.toggle('primary',Boolean(copyIsPrimary));
-  if(state.recovery) $('#recovery strong').textContent=t('recovered',{time:state.recovery.label});
-  if($('#recovery').hidden && discardConfirming) setDiscardConfirm(false);
-  syncPrefs(s);
-  if(!$('#result').hidden) {
-    renderPreview();
-    $('#preview-help').hidden=previewHelpLearned;
-    $('#preview').title=t('pill.previewHelp');
-    const summary=$('#summary');
-    summary.replaceChildren(document.createTextNode(t('saved',{size:formatLabels[clip.format]+' '+mb(clip.bytes)})));
-    if (clip.overTarget) {
-      summary.append(document.createTextNode(' · '));
-      const warn=document.createElement('span');
-      warn.className='over-target';
-      warn.textContent=t('overTarget',{size:mb(clip.targetBytes)});
-      summary.append(warn);
-    }
-    if ($('#filename').title!==clip.fileName) setMiddleEllipsis($('#filename'),clip.fileName,22);
-    const copied=Boolean(clip.copied || copyPath===clip.path);
-    $('#copy-label').textContent=copied?t('copied'):t('copy');
-    const copyIcon=$('#copy-icon'), copyIconName=copied?'check':'copy';
-    if (copyIcon.dataset.icon!==copyIconName) {copyIcon.dataset.icon=copyIconName;copyIcon.innerHTML=iconHtml(copyIconName);}
-    $('#convert').hidden=clip.format==='mp4';
-    $('#convert').classList.toggle('emphasis',Boolean(clip.overTarget || clip.suggestMp4));
-  } else if($('#preview').childElementCount) {releaseLive($('#preview'));$('#preview').replaceChildren();mediaKey='';}
-  $('#audio-summary').textContent=formatLabels[state.effectiveFormat]+' · '+([s.mic?t('pref.mic'):'',s.systemAudio?t('pref.systemAudio'):''].filter(Boolean).join(' + ') || t('mute'));
-  const wantMeter=panel==='mini' && s.mic;
-  $('#mini-meter').hidden=!wantMeter;
-  syncMeter(wantMeter);
+  const s = state.settings, phase = state.phase, idle = phase === 'idle', saving = phase === 'saving';
+  const panel = idle ? pop.panel : '';
+
+  pill.dataset.phase = saving ? 'saving' : 'idle';
+  show($('#idle-group'), !saving);
+  show($('#saving-group'), saving);
+
+  if (!saving) saveCancelling = false;
+  $('#progress').textContent = saving ? t('saving', {percent: progress}) : '';
+  $('#cancel-save').disabled = !saving || saveCancelling;
+  $('#record').disabled = opBusy || !idle;
+
+  $('#chip-mic').classList.toggle('off', !s.mic);
+  $('#chip-sys').classList.toggle('off', !s.systemAudio);
+  const fmt = formatLabels[state.effectiveFormat] || formatLabels[s.format] || 'GIF';
+  const formatSummary = fmt + (s.targetBytes ? ' · ' + mb(s.targetBytes) : '');
+  $('#format-value').textContent = fmt;
+  const formatBtn = $('#format');
+  formatBtn.toggleAttribute('data-capped', Boolean(s.targetBytes));
+  formatBtn.title = formatSummary + ' · ' + t('pill.prefs');
+  formatBtn.setAttribute('aria-label', formatSummary + ' · ' + t('pill.prefs'));
+  formatBtn.setAttribute('aria-expanded', String(panel === 'prefs'));
+
+  const expand = $('#expand'), folding = panel === 'mini' || panel === 'result';
+  expand.setAttribute('aria-expanded', String(folding));
+  setIcon(expand, folding ? 'down' : 'history');
+  const expandKey = folding ? 'pill.fold' : (state.lastClip ? 'pill.expandTip' : 'pill.mini');
+  expand.dataset.i18nAria = expandKey;
+  expand.dataset.i18nTitle = expandKey;
+  expand.setAttribute('aria-label', t(expandKey));
+  expand.title = t(expandKey);
+
+  const selectKey = displayShortcut(s.hotkeys?.select || '');
+  $('#record').title = selectKey ? t('record') + ' · ' + selectKey : t('record');
+
+  layer.toggleAttribute('data-below', Boolean(pop.visible && pop.below));
+  if (mock) document.documentElement.style.setProperty('--pill-scale', String(wantedScale()));
+
   syncEdge();
+  measure();
 }
-function notice(message,code) {
-  const formatted=code==='hotkey'?formatShortcutError(message):message;
-  const text=typeof formatted==='function'?formatted():(formatted?.message ?? formatted);
-  if(code==='other' && !$('#notice').hidden && $('#notice span').textContent===text)return;
-  noticeCode=code || '';
-  $('#notice').hidden=false;statusText($('#notice span'),formatted);
-  const fix=$('#fix');fix.hidden=!['save-dir','mic-missing','system-audio-missing','hotkey'].includes(code);
-  statusText(fix,()=>({'save-dir':t('otherFolder'),'mic-missing':t('turnOffMic'),'system-audio-missing':t('withoutSystemAudio'),'hotkey':t('settings')})[code] || '');
-  fix.onclick=async()=>{
-    const result=code==='mic-missing'
-      ? await action('set_settings',{patch:{mic:false}})
-      : code==='system-audio-missing'
-        ? await action('set_settings',{patch:{systemAudio:false}})
-        : await action(code==='save-dir'?'pick_save_dir':'open_settings');
-    if(result || code==='hotkey') {noticeCode='';$('#notice').hidden=true;}
-  };
+
+// ---------- Pill buttons ----------
+function togglePanel(name) {
+  const open = pop.panel === name;
+  action('pill_popover', {panel: open ? '' : name, focus: !open});
 }
-$('#notice .icon-btn').onclick=()=>{noticeCode='';$('#notice').hidden=true;};
-$('#record').onclick=()=>action('start_select');
-$('#cancel-save').onclick=()=>{
-  if(state?.phase!=='saving' || saveCancelling) return;
-  saveCancelling=true;
-  $('#cancel-save').disabled=true;
-  action('cancel_export');
-};
-$('#fold').onclick=()=>changePanel('');
-$('#format').onclick=()=>changePanel(panel==='prefs'?'':'prefs');
-$('#expand').onclick=()=>changePanel(['mini','recovery'].includes(panel)?'':'mini');
-$('#pill').oncontextmenu=e=>{e.preventDefault();if(state?.phase==='idle')changePanel(panel==='menu'?'':'menu');};
-$('#menu-settings').onclick=$('#settings').onclick=()=>{changePanel('');action('open_settings');};
-$('#quit').onclick=()=>action('quit');
-$('#copy').onclick=async()=>{const path=clip?.path;try {await invoke('copy_clip');copyPath=path;render();}catch{}};
-for(const [id,cmd] of Object.entries({folder:'reveal_clip',trim:'open_trim',convert:'save_as_mp4',recover:'recovery_open'})) $('#'+id).onclick=()=>action(cmd);
-// Discarding a recovered recording is permanent: require a second click within 3 seconds.
-function setDiscardConfirm(on) {
-  clearTimeout(discardTimer);
-  discardConfirming=on;
-  const button=$('#discard');
-  button.dataset.i18n=on?'discardConfirm':'discard';
-  button.textContent=on?t('discardConfirm'):t('discard');
-  button.classList.toggle('confirming',on);
-  if (on) discardTimer=setTimeout(()=>setDiscardConfirm(false),3000);
-}
-$('#discard').onclick=()=>{
-  if (!discardConfirming) {setDiscardConfirm(true);return;}
-  setDiscardConfirm(false);
-  action('recovery_discard');
-};
-const preview=$('#preview');
-preview.onpointerdown=e=>{if(e.button===0){dragged=false;previewStart=[e.clientX,e.clientY];preview.setPointerCapture(e.pointerId);}};
-preview.onpointerup=preview.onpointercancel=()=>{previewStart=null;};
-preview.onpointermove=async e=>{
-  if(!previewStart || Math.hypot(e.clientX-previewStart[0],e.clientY-previewStart[1])<5)return;
-  previewStart=null;dragged=true;dragging=true;clearTimeout(timer);
+
+$('#record').addEventListener('click', async () => {
+  if (opBusy || state?.phase !== 'idle') return;
+  opBusy = true;
+  $('#record').disabled = true;
   try {
-    if (preview.hasPointerCapture?.(e.pointerId)) preview.releasePointerCapture(e.pointerId);
-    const still=preview.querySelector('img:not(.live)');
-    releaseLive(preview);
-    if (still) still.hidden=false;
-    if(await action('drag_clip')) {
-      learnPreviewHelp();
-      notice(()=>t('attached'));clearTimeout(attachedTimer);attachedTimer=setTimeout(()=>{if($('#notice span').textContent===t('attached'))$('#notice').hidden=true;},1500);
-    }
+    if (pop.panel) action('pill_popover', {panel: ''});
+    await action('start_select');
   } finally {
-    dragging=false;scheduleFold();
+    opBusy = false;
+    render();
   }
-};
-preview.onclick=e=>{if(!dragged || e.detail===0){learnPreviewHelp();action('open_clip');}dragged=false;};
-$('#panel').addEventListener('pointerdown',e=>{
-  if (wantsInputFocus() && !(panel==='result' && !inputFocused && e.target.closest('#copy, #preview, #folder, #trim, #convert, #recover, #discard'))) setInputFocus(true);
-},true);
-dock.addEventListener('pointerenter',()=>clearTimeout(timer));
-dock.addEventListener('focusin',()=>{
-  clearTimeout(timer);
-  clearEdgeTimers();
-  if (layer.dataset.edge==='folded') openEdge();
 });
-dock.addEventListener('pointerleave',scheduleFold);
-dock.addEventListener('focusout',()=>queueMicrotask(()=>{scheduleFold();scheduleEdge();}));
-window.addEventListener('blur',()=>{
-  dropdownOpen=false;
-  customFocused=false;
-  if (panel==='menu') { changePanel('',{focus:false}); return; }
-  if(inputFocused)setInputFocus(false);
-  scheduleFold();
-  scheduleEdge();
+
+$('#cancel-save').addEventListener('click', () => {
+  if (state?.phase !== 'saving' || saveCancelling) return;
+  saveCancelling = true;
+  $('#cancel-save').disabled = true;
+  action('cancel_export', {kind: 'pill'});
 });
-document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseLive();});
-document.onkeydown=e=>{if(e.key==='Escape'){if(dropdownOpen)return;changePanel('');noticeCode='';$('#notice').hidden=true;}};
-const layer=$('#pill-layer'), edgeHandle=$('#edge-handle');
-const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
-let edgeTimer=null, edgePassthroughTimer=null, edgeRetryTimer=null, edgeRetryWake=null, edgeRetryTarget=null, edgeFoldAt=0;
-let edgeFoldedDesired=false, edgeFoldedConfirmed=false, edgeSyncRunning=false, edgeEventGen=0;
-let windowAnimation, windowExiting=false;
-let layoutWork=Promise.resolve();
 
-function clearEdgeTimers() {
-  clearTimeout(edgeTimer);
-  edgeTimer=null;
-  edgeFoldAt=0;
-  clearTimeout(edgePassthroughTimer);
-  edgePassthroughTimer=null;
+$('#format').addEventListener('click', () => togglePanel('prefs'));
+$('#expand').addEventListener('click', () => {
+  if (pop.panel === 'result' || pop.panel === 'recovery') action('pill_popover', {panel: ''});
+  else togglePanel('mini');
+});
+
+// ---------- Window size & WebView zoom handshake ----------
+let workAreaKey = '', layoutKey = '', layoutSeq = 0, layoutWork = Promise.resolve(), dpiMedia = null;
+let appliedZoom = null, zooming = false, settledDpr = 0, watchedDpr = 0;
+
+const nextFrame = () => new Promise(resolve => {
+  const timer = setTimeout(resolve, 60);
+  requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+});
+const pixelRatio = () => window.devicePixelRatio || 1;
+const wantedScale = () => clampScale(state?.settings.pillScale);
+const monitorScale = () => Math.round(pixelRatio() / (appliedZoom || 1) * 1000) / 1000;
+
+function updateWorkArea({workWidth, workHeight, scale, pillScale} = {}) {
+  if (!(workWidth > 0 && workHeight > 0 && scale > 0)) return;
+  const zoom = pillScale > 0 ? pillScale : 1;
+  const area = workWidth + 'x' + workHeight + '@' + scale + '@' + zoom;
+  if (area === workAreaKey) return;
+  workAreaKey = area;
+  allowAutoFold();
+  layer.style.setProperty('--pill-work-width', Math.floor(workWidth / (scale * zoom)) + 'px');
 }
 
-function resizePill() {
-  if (!state || windowDragging) return layoutWork;
-  const width=dock.offsetWidth, height=dock.offsetHeight;
-  if (width<=0 || height<=0) return layoutWork;
-  const key=width+'x'+height+'@'+window.devicePixelRatio;
-  if (key!==lastLayout) {
-    lastLayout=key;
-    layoutWork=layoutWork.then(async()=>{
-      if (key!==lastLayout) return;
-      try {await invoke('pill_layout',{width,height});}
-      catch {if (lastLayout===key) lastLayout='';}
-    });
+function dockSize() {
+  const box = dock.getBoundingClientRect();
+  return [Math.ceil(box.width - 0.01), Math.ceil(box.height - 0.01)];
+}
+const keyOf = (width, height) => width + 'x' + height + '@' + monitorScale() + '@' + wantedScale();
+
+async function zoomSettled(zoom, dprBefore, scale) {
+  if (!(zoom > 0)) return;
+  const changed = appliedZoom !== null && zoom !== appliedZoom;
+  appliedZoom = zoom;
+  if (!changed || mock) return;
+  zooming = true;
+  try {
+    const until = performance.now() + 600;
+    const drawn = () => pixelRatio() !== dprBefore || (scale > 0 && Math.abs(pixelRatio() - scale * zoom) < 0.004);
+    while (!drawn() && performance.now() < until) await nextFrame();
+  } finally {
+    zooming = false;
+    const dpr = pixelRatio();
+    settledDpr = dpr === watchedDpr ? 0 : dpr;
   }
-  return layoutWork;
 }
 
-function syncEdgeFocus() {
-  const isEdge=state?.settings.hideMode==='edge';
-  const folded=isEdge && layer.dataset.edge==='folded';
-  edgeHandle.hidden=!isEdge;
-  edgeHandle.disabled=!folded;
-  edgeHandle.tabIndex=folded?0:-1;
-  dock.inert=folded;
-}
-
-function syncEdgePassthrough(folded,{force=false}={}) {
-  edgeFoldedDesired=Boolean(folded);
-  if (edgeSyncRunning) {
-    // Keep any active retry backoff timer for the same target; only wake early if target flipped.
-    if (edgeRetryWake && edgeFoldedDesired!==edgeRetryTarget) {
-      const wake=edgeRetryWake;
-      edgeRetryWake=null;
-      edgeRetryTarget=null;
-      clearTimeout(edgeRetryTimer);
-      edgeRetryTimer=null;
-      wake();
-    }
-    return;
-  }
-  if (!force && edgeFoldedConfirmed===edgeFoldedDesired) return;
-  edgeSyncRunning=true;
-  let mustRun=force, exhausted=false;
-  (async()=>{
-    let releaseRetries=0;
+function measure() {
+  if (!state || windowDragging || zooming) return;
+  const [width, height] = dockSize();
+  if (!width || !height) return;
+  const key = keyOf(width, height);
+  if (key === layoutKey) return;
+  layoutKey = key;
+  const seq = ++layoutSeq;
+  if (layer.hasAttribute('data-ready')) layer.setAttribute('data-masked', '');
+  layoutWork = layoutWork.then(async () => {
+    if (seq !== layoutSeq) return;
+    const dprBefore = pixelRatio();
     try {
-      while (mustRun || edgeFoldedConfirmed!==edgeFoldedDesired) {
-        mustRun=false;
-        const target=edgeFoldedDesired;
-        try {
-          const res=await invoke('pill_edge_folded',{folded:target});
-          const applied=typeof res==='object' && res!==null ? Boolean(res.folded) : Boolean(res);
-          if (typeof res==='object' && res!==null && Number.isFinite(res.gen) && res.gen>edgeEventGen) {
-            edgeEventGen=res.gen;
-          }
-          edgeFoldedConfirmed=applied;
-          releaseRetries=0;
-          if (target && !applied && edgeFoldedDesired) {
-            edgeFoldedDesired=false;
-            if (!windowExiting && state?.settings.hideMode==='edge' && layer.dataset.edge==='folded') {
-              layer.dataset.edge='open';
-              delete layer.dataset.peek;
-              syncEdgeFocus();
-              scheduleEdge(900,{force:true});
-            }
-            break;
-          }
-        } catch {
-          if (edgeFoldedDesired!==target) { releaseRetries=0; continue; }
-          if (!target && releaseRetries<3) {
-            releaseRetries++;
-            await new Promise(resolve=>{
-              edgeRetryWake=resolve;
-              edgeRetryTarget=target;
-              edgeRetryTimer=setTimeout(()=>{
-                edgeRetryTimer=null;
-                edgeRetryWake=null;
-                edgeRetryTarget=null;
-                resolve();
-              },200);
-            });
-            continue;
-          }
-          exhausted=true;
-          if (target) {
-            edgeFoldedDesired=false;
-            edgeFoldedConfirmed=false;
-            if (!windowExiting && state?.settings.hideMode==='edge' && layer.dataset.edge==='folded') {
-              layer.dataset.edge='open';
-              delete layer.dataset.peek;
-              syncEdgeFocus();
-            }
-          }
-          break;
+      const fb = await invoke('pill_layout', {width, height});
+      if (seq !== layoutSeq) return;
+      if (fb?.applied) {
+        updateWorkArea(fb);
+        await zoomSettled(fb.pillScale, dprBefore, fb.scale);
+        if (seq !== layoutSeq) return;
+        const [nowWidth, nowHeight] = dockSize();
+        if (nowWidth === width && nowHeight === height && wantedScale() === appliedZoom) {
+          layoutKey = keyOf(width, height);
+        } else {
+          if (wantedScale() !== appliedZoom) await nextFrame();
+          if (seq === layoutSeq) remeasure();
+          return;
         }
-      }
-    } finally {
-      edgeSyncRunning=false;
-      if (!exhausted && edgeFoldedConfirmed!==edgeFoldedDesired) {
-        syncEdgePassthrough(edgeFoldedDesired);
-      }
+      } else if (layoutKey === key) layoutKey = '';
+    } catch {
+      if (layoutKey === key) layoutKey = '';
     }
-  })();
+    await nextFrame();
+    await nextFrame();
+    if (seq !== layoutSeq) return;
+    layer.setAttribute('data-ready', '');
+    layer.removeAttribute('data-masked');
+  });
 }
 
-function animatePill(el,dir) {
-  if (reducedMotion.matches) return null;
-  const hidden={opacity:0,transform:'translate(8px,5px) scale(.96)'}, visible={opacity:1,transform:'none'};
-  return el.animate(dir==='out'?[visible,hidden]:[hidden,visible],
-    {duration:180,easing:'cubic-bezier(.22,.65,.3,1)',fill:'both'});
+function remeasure() {
+  layoutKey = '';
+  measure();
+}
+
+function watchDpi() {
+  dpiMedia?.removeEventListener('change', onDpiChange);
+  watchedDpr = pixelRatio();
+  dpiMedia = matchMedia(`(resolution: ${watchedDpr}dppx)`);
+  dpiMedia.addEventListener('change', onDpiChange, {once: true});
+}
+function onDpiChange() {
+  const dpr = pixelRatio(), same = dpr === watchedDpr;
+  watchDpi();
+  if (same || zooming) return;
+  const own = dpr === settledDpr;
+  settledDpr = 0;
+  if (!own) remeasure();
+}
+watchDpi();
+window.addEventListener('resize', () => { if (pixelRatio() !== watchedDpr) onDpiChange(); });
+new ResizeObserver(() => measure()).observe(dock);
+
+// ---------- Pill size: Ctrl + wheel over the bar ----------
+const sendScale = scaleSender(pillScale => invoke('set_settings', {patch: {pillScale}}));
+let wheelTravel = 0, wheelRest = 0;
+document.addEventListener('wheel', e => {
+  if (!e.ctrlKey) return;
+  const onBar = Boolean(e.target.closest?.('#dock'));
+  if (onBar || !mock) e.preventDefault();
+  if (!onBar || !state || windowDragging) return;
+  const delta = e.deltaY * (mock ? 1 : appliedZoom || 1);
+  let notches;
+  if (e.deltaMode !== 0) {
+    notches = Math.sign(delta);
+    wheelTravel = 0;
+  } else if (Math.abs(delta) >= 30) {
+    notches = Math.sign(delta) * Math.max(1, Math.min(12, Math.round(Math.abs(delta) / 100)));
+    wheelTravel = 0;
+  } else {
+    clearTimeout(wheelRest);
+    wheelRest = setTimeout(() => { wheelTravel = 0; }, 240);
+    wheelTravel += delta;
+    notches = Math.trunc(wheelTravel / 30);
+    wheelTravel -= notches * 30;
+  }
+  if (!notches) return;
+  const from = sendScale.target() ?? wantedScale(), to = stepScale(from, -notches);
+  if (to !== from) sendScale(to);
+}, {passive: false});
+
+// ---------- 3-side edge docking & tray auto-hide ownership ----------
+let edgeTimer = 0, mockHoverTimer = 0, nativeVisible = true, edgeFolded = false, lastGen = -1;
+let autoFoldBlocked = false, foldAttemptEpoch = 0, foldingRpc = false;
+let edgeDocked = false, edgeSide = null;
+let autoReasonToken = null, trayArmed = false, trayFallbackTimer = 0;
+
+const isDockActive = () => pointerInDock || dock.matches(':hover');
+
+function allowAutoFold() {
+  autoFoldBlocked = false;
+  foldAttemptEpoch++;
+}
+
+function clearTrayAuto() {
+  clearTimeout(trayFallbackTimer);
+  trayFallbackTimer = 0;
+  autoReasonToken = null;
+  trayArmed = false;
+}
+
+function maybeHideTray() {
+  if (autoReasonToken == null || state?.settings.hideMode !== 'tray' || state.phase !== 'idle') return;
+  if (pop.panel || pop.notice || pop.visible || windowDragging) return;
+  const token = autoReasonToken;
+  clearTrayAuto();
+  action('pill_tray_hide', {reasonToken: token});
 }
 
 function canFold() {
-  return state?.settings.hideMode==='edge' && state.phase==='idle' && !panel &&
-    $('#notice').hidden && !windowExiting && !windowDragging;
+  return !autoFoldBlocked && state?.settings.hideMode === 'edge' && edgeDocked === true && state.phase === 'idle' &&
+    !pop.panel && !pop.notice && !pop.visible && !windowDragging && nativeVisible && !edgeFolded && !foldingRpc;
 }
 
-function scheduleEdge(delay=650,{force=false}={}) {
-  if (!canFold() || layer.dataset.edge!=='open' || dock.matches(':hover') || hasDockFocus()) {
-    clearTimeout(edgeTimer);
-    edgeTimer=null;
-    edgeFoldAt=0;
-    return;
-  }
-  const now=Date.now();
-  // Preserve an active grace deadline across unrelated state re-renders unless forced.
-  if (!force && edgeTimer && edgeFoldAt>now) return;
+function cancelEdge() {
   clearTimeout(edgeTimer);
-  edgeFoldAt=now+delay;
-  edgeTimer=setTimeout(()=>{
-    edgeTimer=null;
-    edgeFoldAt=0;
-    foldEdge();
-  },delay);
+  edgeTimer = 0;
 }
 
-function foldEdge() {
-  if (!canFold() || layer.dataset.edge!=='open' || dock.matches(':hover') || hasDockFocus()) return;
-  delete layer.dataset.peek;
-  layer.dataset.edge='folded';
-  syncEdgeFocus();
-  clearTimeout(edgePassthroughTimer);
-  edgePassthroughTimer=setTimeout(()=>{
-    edgePassthroughTimer=null;
-    if (layer.dataset.edge==='folded' && canFold()) syncEdgePassthrough(true);
-  },reducedMotion.matches?0:240);
+function scheduleEdge(delay = 750) {
+  cancelEdge();
+  if (!canFold() || isDockActive()) return;
+  edgeTimer = setTimeout(() => { edgeTimer = 0; foldEdge(); }, delay);
 }
 
-function openEdge(grace=1100,{fromNative=false}={}) {
-  clearEdgeTimers();
-  delete layer.dataset.peek;
-  if (layer.dataset.edge!=='open') layer.dataset.edge='open';
-  syncEdgeFocus();
-  if (fromNative) {
-    edgeFoldedDesired=false;
-    edgeFoldedConfirmed=false;
+function placeEdgeHandle() {
+  const body = pill.getBoundingClientRect(), side = edgeSide || 'right', style = edgeHandle.style;
+  edgeHandle.dataset.side = side;
+  if (side === 'top') {
+    const width = Math.min(48 * wantedScale(), innerWidth);
+    const left = Math.min(Math.max(body.left + body.width / 2 - width / 2, 0), innerWidth - width);
+    Object.assign(style, {left: left + 'px', right: 'auto', top: '0px', bottom: 'auto', width: width + 'px', height: ''});
   } else {
-    syncEdgePassthrough(false);
+    Object.assign(style, {
+      left: side === 'left' ? '0px' : 'auto',
+      right: side === 'right' ? '0px' : 'auto',
+      top: body.top + 'px',
+      bottom: 'auto',
+      width: '',
+      height: body.height + 'px'
+    });
   }
-  scheduleEdge(grace,{force:true});
+}
+
+function setFolded(on) {
+  edgeFolded = on;
+  layer.toggleAttribute('data-folded', on);
+  dock.inert = !nativeVisible || on;
+  edgeHandle.hidden = !(mock && on);
+  if (mock && on) placeEdgeHandle();
+  if (on) {
+    cancelEdge();
+    pointerInDock = false;
+  }
+}
+
+async function foldEdge() {
+  if (!canFold() || isDockActive()) return;
+  const gen = lastGen, epoch = foldAttemptEpoch;
+  foldingRpc = true;
+  try {
+    const res = await invoke('pill_edge_folded', {folded: true});
+    if (!res || (Number.isFinite(res.gen) && res.gen < lastGen)) return;
+    if (Number.isFinite(res.gen)) lastGen = res.gen;
+    if (res.folded) setFolded(true);
+    else if (epoch === foldAttemptEpoch && res.gen >= gen) autoFoldBlocked = true;
+  } catch { /* surfaced via popover notice */ }
+  finally { foldingRpc = false; }
 }
 
 function syncEdge() {
-  const mode=state.settings.hideMode;
-  layer.dataset.mode=mode;
-  if (mode!=='edge') {
-    clearEdgeTimers();
-    delete layer.dataset.peek;
-    layer.dataset.edge='open';
-    syncEdgeFocus();
-    syncEdgePassthrough(false);
-  } else if (!windowExiting) {
-    if (!layer.dataset.edge) layer.dataset.edge='open';
-    syncEdgeFocus();
-    if (!canFold()) openEdge();
-    else if (layer.dataset.edge==='open') scheduleEdge(650);
-  }
+  if (!canFold()) cancelEdge();
+  else if (!edgeTimer) scheduleEdge();
 }
 
-function windowMotion({dir}) {
-  windowAnimation?.cancel();
-  windowExiting=dir==='out';
-  clearEdgeTimers();
-  delete layer.dataset.peek;
-  // Native apply_motion/hide_pill_immediate always restores full region and hides edge catch.
-  edgeFoldedDesired=false;
-  edgeFoldedConfirmed=false;
-  if (windowExiting) {
-    layer.dataset.edge='open';
-    syncEdgeFocus();
-  } else if (state) {
-    if (state.settings.hideMode==='edge') openEdge(900,{fromNative:true});
-    else syncEdge();
-  }
-  layer.style.opacity=windowExiting?'0':'';
-  windowAnimation=animatePill(layer,dir);
-}
+function onPillView(e) {
+  if (!e || (Number.isFinite(e.gen) && e.gen < lastGen)) return;
+  if (Number.isFinite(e.gen)) lastGen = e.gen;
+  updateWorkArea(e);
+  const wasAway = !nativeVisible || edgeFolded;
+  const docked = e.edgeDocked === true, side = docked ? e.edgeSide || 'right' : null;
+  if (docked !== edgeDocked || side !== edgeSide) allowAutoFold();
+  edgeDocked = docked;
+  edgeSide = side;
+  layer.dataset.dock = side || '';
+  nativeVisible = Boolean(e.visible);
+  setFolded(Boolean(e.folded));
 
-edgeHandle.onclick=()=>openEdge();
-// Catch pointer re-entry anywhere over the fixed window during the 240ms fold transition
-// (before the edge clip region activates), reversing the slide smoothly with zero jump.
-const reverseFoldingIfHovered=()=>{
-  if (layer.dataset.edge==='folded' && !edgeFoldedConfirmed && !windowExiting && state?.settings.hideMode==='edge') {
-    openEdge();
-  }
-};
-layer.addEventListener('pointerenter',reverseFoldingIfHovered);
-layer.addEventListener('pointermove',reverseFoldingIfHovered);
-dock.addEventListener('pointerenter',()=>{
-  clearEdgeTimers();
-  if (layer.dataset.edge==='folded') openEdge();
-});
-dock.addEventListener('pointerleave',()=>scheduleEdge(650,{force:true}));
-new MutationObserver(()=>{if (state) { syncEdge(); if ($('#notice').hidden) maybeHideTray(); }}).observe($('#notice'),{attributes:true,attributeFilter:['hidden']});
-new ResizeObserver(resizePill).observe(dock);
-let dprMedia=null;
-function watchDpr() {
-  dprMedia=matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-  dprMedia.addEventListener('change',()=>{resizePill();watchDpr();},{once:true});
-}
-watchDpr();
-await begin(s=>{
-  const previous=state;state=s;
-  if (s.settings.hideMode!=='tray' || s.phase!=='idle') trayAutoShown=false;
-  else if (!previous && !$('#notice').hidden) trayAutoShown=true;
-  if (['recording','paused'].includes(s.phase) && !$('#notice').hidden) {noticeCode='';$('#notice').hidden=true;}
-  setClip(s.lastClip);
-  const enteringRecovery=!previous?.recovery && Boolean(s.recovery);
-  if(!s.recovery && panel==='recovery')panel='';
-  if(s.phase==='saving' && previous?.phase!=='saving') {progress=0;saveCancelling=false;}
-  if(s.phase!=='countdown') countdownSeconds=0;
-  render();
-  // Open recovery through changePanel so the pill becomes keyboard-activatable.
-  if (enteringRecovery && s.phase==='idle') changePanel('recovery');
-  resizePill();
-  if (!previous && !windowExiting) windowMotion({dir:'in'});
-  if (previous && previous.settings.hideMode!==s.settings.hideMode && s.settings.hideMode==='edge') {
-    openEdge(900);
-  }
-},{
-  'pill-motion':windowMotion,
-  'edge-peek':e=>{
-    if (!state || state.settings.hideMode!=='edge') return;
-    const gen=Number.isFinite(e?.gen)?e.gen:0;
-    if (e?.state==='open') {
-      if (gen>0 && gen<=edgeEventGen) return;
-      if (gen>0) edgeEventGen=gen;
-      openEdge(1100,{fromNative:true});
-    } else if (e?.state==='peek') {
-      if (gen>0 && gen<edgeEventGen) return;
-      if (gen>0) edgeEventGen=gen;
-      if (layer.dataset.edge==='folded') layer.dataset.peek='1';
-    } else if (e?.state==='idle') {
-      if (gen>0 && gen<edgeEventGen) return;
-      if (gen>0) edgeEventGen=gen;
-      delete layer.dataset.peek;
+  if (e.reason === 'auto' && nativeVisible && Number.isFinite(e.reasonToken)) {
+    if (autoReasonToken !== e.reasonToken) {
+      clearTrayAuto();
+      autoReasonToken = e.reasonToken;
+      trayArmed = Boolean(pop.panel || pop.notice || pop.visible);
+      if (!trayArmed) {
+        const token = autoReasonToken;
+        trayFallbackTimer = setTimeout(() => {
+          trayFallbackTimer = 0;
+          if (autoReasonToken === token && !trayArmed && !isDockActive()) maybeHideTray();
+        }, 3000);
+      }
     }
-  },
-  'pill-drag':e=>{
-    windowDragging=Boolean(e?.dragging);
-    if (windowDragging) { clearEdgeTimers(); clearTimeout(timer); }
-    else { scheduleFold(); scheduleEdge(650,{force:true}); resizePill(); }
-  },
-  'clip-ready':next=>{setClip(next);copyPath='';mediaKey='';noticeCode='';$('#notice').hidden=true;if(state){if(state.settings.hideMode==='tray')trayAutoShown=true;state={...state,phase:'idle',lastClip:next};changePanel('result',{focus:false});}},
-  countdown:e=>{countdownSeconds=Number.isFinite(e?.seconds) && e.seconds>0?Math.ceil(e.seconds):0;render();},
-  saving:e=>{progress=Math.round(e.progress*100);render();},
-  'mic-level':e=>meter($('#mini-meter .meter'),e.level),
-  'audio-warning-cleared':e=>{if(e?.code && noticeCode===e.code){noticeCode='';$('#notice').hidden=true;}},
-  'app-error':e=>{
-    if(['recording','trim','settings','select'].includes(e?.scope))return false;
-    if(['recording','paused','selecting','countdown'].includes(state?.phase) && ['mic-missing','system-audio-missing'].includes(e?.code))return false;
-    if(state?.settings.hideMode==='tray' && !panel && (document.hidden || windowExiting))trayAutoShown=true;
-    notice(e,e?.code);
+  } else {
+    clearTrayAuto();
   }
+
+  if (!nativeVisible) {
+    cancelEdge();
+    pointerInDock = false;
+    return;
+  }
+  if (wasAway) {
+    allowAutoFold();
+    measure();
+    scheduleEdge(1800);
+  } else if (state) syncEdge();
+}
+
+function onPopoverView(view) {
+  if (!view || (Number.isFinite(view.gen) && view.gen < pop.gen)) return;
+  pop = view;
+  const hasPopover = Boolean(view.panel || view.notice || view.visible);
+  if (hasPopover) {
+    trayArmed = true;
+    clearTimeout(trayFallbackTimer);
+    trayFallbackTimer = 0;
+  } else if (trayArmed) {
+    maybeHideTray();
+  }
+  render();
+}
+
+dock.addEventListener('pointerenter', () => {
+  pointerInDock = true;
+  allowAutoFold();
+  cancelEdge();
+});
+dock.addEventListener('pointerleave', () => {
+  pointerInDock = false;
+  scheduleEdge();
+});
+document.addEventListener('pointerleave', () => {
+  pointerInDock = false;
+  scheduleEdge();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pointerInDock = false;
 });
 
+// Browser preview stand-in for the native edge tab.
+const openEdgeMock = () => { if (mock && edgeFolded) action('pill_edge_folded', {folded: false}); };
+edgeHandle.addEventListener('pointerenter', () => {
+  clearTimeout(mockHoverTimer);
+  mockHoverTimer = setTimeout(openEdgeMock, 200);
+});
+edgeHandle.addEventListener('pointerleave', () => clearTimeout(mockHoverTimer));
+edgeHandle.addEventListener('click', () => {
+  clearTimeout(mockHoverTimer);
+  openEdgeMock();
+});
+
+// Browser preview: frame popover.html where the native popover window sits.
+if (mock) {
+  const params = new URLSearchParams(location.search);
+  params.set('embedded', '1');
+  params.set('bg', '0');
+  params.delete('flow');
+  const frame = document.createElement('iframe');
+  frame.id = 'mock-popover';
+  frame.title = 'popover';
+  frame.setAttribute('allowtransparency', 'true');
+  frame.src = './popover.html?' + params;
+  document.body.append(frame);
+  if (params.get('pos')) document.documentElement.dataset.pos = params.get('pos');
+  if (Number(params.get('top')) >= 0 && params.get('top')) {
+    document.documentElement.style.setProperty('--mock-top', Number(params.get('top')) + 'px');
+  }
+}
+
+// ---------- Boot ----------
+await begin(snapshot => {
+  const previous = state;
+  state = snapshot;
+  if (previous && previous.settings.hideMode !== snapshot.settings.hideMode) allowAutoFold();
+  if (snapshot.settings.hideMode !== 'tray' || snapshot.phase !== 'idle') clearTrayAuto();
+  if (snapshot.phase === 'saving' && previous?.phase !== 'saving') {
+    progress = 0;
+    saveCancelling = false;
+  }
+  render();
+}, {
+  saving: e => {
+    if (e?.kind === 'trim') return;
+    progress = Math.round((e?.progress || 0) * 100);
+    render();
+  },
+  'pill-view': onPillView,
+  'popover-view': onPopoverView,
+  'pill-drag': e => {
+    windowDragging = Boolean(e?.dragging);
+    if (windowDragging) cancelEdge();
+    else {
+      remeasure();
+      scheduleEdge(900);
+    }
+  }
+});

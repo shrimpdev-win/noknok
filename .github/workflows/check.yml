@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   check:
-    name: UI, Format, Clippy & Rust Tests (Windows)
+    name: UI, Render, Installer, Format, Clippy & Rust Tests (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,9 +32,28 @@ jobs:
 
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            installer -> installer/target
 
-      - name: Verify UI syntax, DOM bindings & i18n keys
-        run: node scripts/check-ui.mjs
+      - name: Verify UI syntax, DOM bindings, contracts & i18n keys
+        run: npm run check:ui
+
+      - name: Verify real-rendered UI (headless Edge/Chrome when available)
+        shell: pwsh
+        run: |
+          $candidates = @(
+            $env:NOKNOK_QA_BROWSER,
+            'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+            'C:\Program Files\Microsoft\Edge\Application\msedge.exe',
+            'C:\Program Files\Google\Chrome\Application\chrome.exe'
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          if ($candidates.Count -gt 0) {
+            npm run check:render
+          } else {
+            Write-Host "Skipping check:render (Microsoft Edge or Google Chrome not found on runner)"
+          }
 
       - name: Verify THIRD_PARTY_LICENSES.txt formatting
         shell: pwsh
@@ -46,11 +65,34 @@ jobs:
             throw "THIRD_PARTY_LICENSES.txt must stay pure ASCII with zero braces (nonAscii=$nonAscii, braces=$braces)"
           }
 
-      - name: Cargo fmt (check only)
-        run: cargo fmt --all -- --check
+      - name: Cargo fmt (workspace & installer, check only)
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path installer/Cargo.toml -- --check
 
       - name: Cargo clippy (workspace, warnings denied)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Cargo test (workspace)
         run: cargo test --locked --workspace
+
+      - name: Cargo clippy (installer, warnings denied)
+        run: cargo clippy --locked --manifest-path installer/Cargo.toml --all-targets -- -D warnings
+
+      - name: Cargo test (installer)
+        run: cargo test --locked --manifest-path installer/Cargo.toml
+
+      - name: Installer automated visual & WCAG AA contrast QA
+        shell: pwsh
+        run: |
+          $candidates = @(
+            $env:NOKNOK_QA_BROWSER,
+            'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+            'C:\Program Files\Microsoft\Edge\Application\msedge.exe',
+            'C:\Program Files\Google\Chrome\Application\chrome.exe'
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          if ($candidates.Count -gt 0) {
+            npm run check:installer
+          } else {
+            Write-Host "Skipping check:installer (Microsoft Edge or Google Chrome not found on runner)"
+          }

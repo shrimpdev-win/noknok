@@ -1,33 +1,39 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title data-i18n="pill.title">녹녹 · 녹화</title>
-<link rel="stylesheet" href="./shared/base.css"><link rel="stylesheet" href="./pill.css"></head>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title data-i18n="pill.title">녹녹 · 녹화</title>
+<link rel="stylesheet" href="./shared/base.css">
+<link rel="stylesheet" href="./pill.css">
+</head>
 <body>
 <div id="pill-layer">
-<button id="edge-handle" data-i18n-aria="pill.show" aria-label="알약 펼치기" hidden></button>
-<main id="dock">
-  <aside id="notice" class="surface row" role="status" hidden><span></span><button id="fix" hidden></button><button class="icon-btn" data-icon="close" data-i18n-aria="pill.alertClose" aria-label="알림 닫기"></button></aside>
-  <section id="panel" class="surface card" hidden>
-    <div id="recovery" class="field" hidden><strong></strong><button id="recover" class="primary" data-i18n="open">열기</button><button id="discard" type="button" data-i18n="discard">버리기</button></div>
-    <div id="prefs" hidden></div>
-    <div id="result" hidden>
-      <button id="preview" data-i18n-aria="pill.openFile" aria-label="저장한 파일 열기" aria-describedby="preview-help"></button>
-      <p id="preview-help" class="muted" hidden data-i18n="pill.previewHelp">클릭해서 열기 · 끌어서 첨부</p>
-      <h2 id="summary"></h2><p class="muted mid-ellipsis" id="filename"></p>
-      <div class="actions"><button id="copy"><span id="copy-icon" class="action-icon" data-icon="copy"></span><span id="copy-label" class="action-label" data-i18n="copy">복사</span></button><button id="folder"><span class="action-icon" data-icon="folder"></span><span class="action-label" data-i18n="folder">폴더</span></button><button id="trim"><span class="action-icon" data-icon="trim"></span><span class="action-label" data-i18n="trim">다듬기</span></button></div>
-      <button id="convert" hidden data-i18n="pill.convert">MP4로도 저장</button>
+  <button type="button" id="edge-handle" data-i18n-aria="pill.show" aria-label="녹녹 펼치기" hidden></button>
+  <main id="dock" data-i18n-aria="app.name" aria-label="녹녹">
+    <div id="pill" class="surface">
+      <span class="grip" data-icon="drag" data-i18n-title="pill.move" title="끌어서 이동" aria-hidden="true"></span>
+      <div id="stage" class="swap">
+        <div id="idle-group" class="group">
+          <button type="button" id="record"><i class="dot" aria-hidden="true"></i><span data-i18n="record">녹화</span></button>
+          <span class="vsep" aria-hidden="true"></span>
+          <button type="button" id="format" aria-label="형식 및 소리" aria-expanded="false">
+            <span class="chip-icons" aria-hidden="true"><span data-icon="mic" id="chip-mic"></span><span data-icon="speaker" id="chip-sys"></span></span>
+            <span id="format-value">GIF</span>
+            <span data-icon="down" class="chev"></span>
+          </button>
+          <button type="button" id="expand" class="icon-btn" data-icon="history" data-i18n-aria="pill.mini" data-i18n-title="pill.mini" aria-label="최근 녹화" title="최근 녹화" aria-expanded="false"></button>
+        </div>
+        <div id="saving-group" class="group saving out" role="status" inert>
+          <i class="spinner" aria-hidden="true"></i>
+          <strong id="progress" class="ellipsis" aria-live="polite"></strong>
+          <button type="button" id="cancel-save" data-i18n="cancel">취소</button>
+        </div>
+      </div>
     </div>
-    <div id="mini" hidden><div class="row between"><span class="muted" id="audio-summary"></span><button id="settings"><span data-icon="settings"></span><span data-i18n="settings">설정</span></button></div><div id="mini-meter" hidden><span data-i18n="pref.mic">마이크</span> <span class="meter"><i></i></span></div></div>
-    <div id="menu" role="menu" hidden><button id="menu-settings" role="menuitem"><span data-icon="settings"></span><span data-i18n="settings">설정</span></button><div class="menu-sep" role="separator"></div><button id="quit" role="menuitem"><span data-icon="close"></span><span data-i18n="quit">끝내기</span></button></div>
-  </section>
-  <div id="pill" class="surface row">
-    <span class="grip" data-i18n-title="pill.move" title="끌어서 이동" aria-hidden="true"></span>
-    <button id="record"><i class="dot"></i><span data-i18n="record">녹화</span></button>
-    <button id="format" aria-label="형식 및 소리" aria-expanded="false"><span id="format-value"></span><i data-icon="down"></i></button>
-    <button id="expand" data-icon="history" data-i18n-aria="pill.mini" aria-label="작은 보기" data-i18n-title="pill.mini" title="작은 보기" aria-expanded="false"></button>
-    <button id="fold" hidden><span data-i18n="pill.fold">결과 접기</span> <i data-icon="down"></i></button>
-    <span id="phase" class="row" hidden><i class="dot"></i><strong role="status" aria-live="polite"></strong><button id="cancel-save" type="button" hidden data-i18n="cancel">취소</button></span>
-  </div>
-</main>
+  </main>
 </div>
 <script type="module" src="./pill.js"></script>
-</body></html>
+</body>
+</html>

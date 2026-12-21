@@ -1,38 +1,135 @@
-/* Opaque settings window: square corners, clear titlebar, readable section headers. */
-.window {border-radius:0;border:0;background:var(--surface)}
-.titlebar {min-height:48px;padding:6px 8px 6px 18px;background:var(--surface)}
-.titlebar h1 {font-size:16px;font-weight:650;letter-spacing:-.01em}
-.content {padding:0 18px 18px;scrollbar-gutter:stable}
-.section {margin:20px 0 4px;font-size:12px;font-weight:700;letter-spacing:.02em;color:var(--muted)}
-.field {min-height:44px}
-.field>span:first-child {font-size:14px}
+html, body { height: 100%; overflow: hidden }
+body { transition: opacity .1s ease }
+body.preload { opacity: 0; animation: reveal-fallback .01s linear .35s forwards }
+@keyframes reveal-fallback { to { opacity: 1 } }
 
-/* Status line (sticky) with the hotkey undo action next to it. */
-#status-bar {position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;background:var(--surface)}
-#status-bar:has(> :not([hidden])) {padding:8px 0}
-#status {flex:1;min-width:0;border:1px solid var(--line);box-shadow:var(--shadow-pop,var(--shadow))}
-#undo-hotkeys {flex:none;min-height:32px;padding:0 12px;border-radius:var(--r-pill,999px);background:var(--soft);border:0;color:var(--ink);font-size:13px;font-weight:600}
-#undo-hotkeys:hover {background:var(--control-hover)}
-#conflicts {margin:6px 0}
+/* Compact by default (440 x 560) and clean down to 380 x 400 with zero sideways overflow. */
+.window { background: var(--surface-2); border: 0; border-radius: 0 }
+.titlebar { cursor: default }
+.titlebar .icon-btn { width: 28px; min-width: 28px; min-height: 28px; color: var(--muted) }
+.titlebar .icon-btn:hover { color: var(--ink) }
+.title-brand { display: flex; align-items: center; gap: 8px }
+.brand-mark {
+  position: relative; width: 22px; height: 22px; border-radius: 6px;
+  background: #1f1e1c; color: #f7f6f3;
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+}
+:root[data-dark] .brand-mark { background: #2e2c29; border: 1px solid var(--line-strong) }
+.brand-mark .icon { width: 13px; height: 13px; stroke-width: 2 }
+.brand-mark i {
+  position: absolute; top: 50%; left: 50%; width: 5px; height: 5px;
+  transform: translate(-50%, -50%); border-radius: 50%; background: var(--rec);
+}
 
-/* Save folder: middle ellipsis keeps the last folder name visible. */
-#directory {max-width:68%;min-height:32px;padding:0 10px;justify-content:flex-end;font-size:13px;background:var(--control,var(--soft));border:1px solid var(--line-strong,var(--line))}
-#directory:hover {background:var(--control-hover,var(--soft))}
+.section h2 { font-size: 11.5px; font-weight: 700; color: var(--muted) }
+h2.section { display: flex }
 
-/* Shortcut buttons. Waiting-for-input is vermilion dashed + glow, distinct from the cobalt focus ring. */
-#hotkeys button {min-height:32px;min-width:96px;padding:0 10px;font-size:13px;background:var(--control,var(--soft));border:1px solid var(--line-strong,var(--line))}
-#hotkeys button:hover {background:var(--control-hover,var(--soft))}
-#hotkeys button[aria-pressed=true] {border:1px dashed var(--rec);background:var(--rec-soft,color-mix(in srgb,var(--rec) 12%,transparent));color:var(--rec-text);font-weight:600;box-shadow:0 0 0 3px var(--rec-soft,color-mix(in srgb,var(--rec) 12%,transparent))}
+.small-btn {
+  min-height: 26px; padding: 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); gap: 5px;
+  border-radius: 7px;
+}
+.small-btn:hover:not(:disabled) { color: var(--ink); background: var(--soft) }
+.small-btn.ghost { color: var(--ink); min-height: 28px; padding: 0 9px }
+.small-btn .icon { width: 14px; height: 14px }
 
-.section-row {margin:20px 0 4px}
-.section-row .section {margin:0}
-/* Tonal pill: borderless, quiet until armed. */
-#reset-hotkeys {min-height:32px;padding:0 12px;border-radius:var(--r-pill,999px);font-size:12px;background:var(--soft);border:0;color:var(--ink)}
-#reset-hotkeys:hover {background:var(--control-hover)}
-#reset-hotkeys[data-armed],#reset-hotkeys[data-armed]:hover {color:var(--rec-text);font-weight:600;background:var(--rec-soft,color-mix(in srgb,var(--rec) 12%,transparent))}
+.group-card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  overflow: hidden; box-shadow: 0 1px 2px rgb(20 19 17 / 3%);
+}
+.field-group { border-bottom: 1px solid var(--line) }
+.field-stack { border-bottom: 1px solid var(--line) }
+.field-stack:last-child { border-bottom: 0 }
+.field-stack .field { border-bottom: 0 }
+.field-foot {
+  display: flex; justify-content: flex-end;
+  padding: 0 11px 6px; margin-top: -2px;
+}
+.field-hint {
+  margin: -3px 0 0; padding: 0 11px 7px;
+  font-size: 11.5px; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere;
+}
 
-/* Swiss grid: every dropdown trigger shares one right-aligned column width. */
-#prefs .dropdown-trigger {min-width:118px;justify-content:space-between}
-/* Audio overriding the format is information, not an error: no strike-through. */
-#prefs .dropdown-trigger[data-audio-override="true"] .dd-label {text-decoration:none;color:var(--muted)}
-#prefs [data-sound-note].audio-note-active {color:var(--muted);font-weight:500}
+/* Status banner + hotkey undo */
+#status-bar { display: flex; align-items: center; gap: 6px }
+#status-bar:has(> :not([hidden])) { margin: 8px 0 2px }
+#status { flex: 1; min-width: 0 }
+#undo-hotkeys { flex: none }
+#conflicts { margin: 8px 0 2px }
+
+.recording-banner {
+  display: flex; align-items: center; gap: 9px;
+  margin: 8px 0 2px; font-weight: 550;
+}
+.banner-dot {
+  flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--warn-bar);
+}
+
+/* Uniform right-aligned column controls */
+.field .dropdown-trigger { flex: 0 1 176px; min-width: 108px; max-width: 176px; min-height: 30px }
+.value-btn {
+  max-width: 196px; min-width: 0; min-height: 30px; padding: 0 9px; gap: 6px;
+  background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: 8px;
+  font-size: 12.5px; justify-content: flex-start;
+}
+.value-btn:hover { border-color: var(--muted); background: var(--soft) }
+.value-btn .icon { width: 14.5px; height: 14.5px; color: var(--muted) }
+#directory-text { min-width: 0; flex: 1 }
+
+/* Pill size row: 65%..125% continuous slider + live % + 100% reset */
+#pill-size-field > span:first-child { flex: none; white-space: nowrap }
+.scale-controls { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 0; max-width: 236px; min-width: 0; margin-left: auto }
+.scale-range {
+  flex: 1 1 0; min-width: 72px; height: 22px; margin: 0; padding: 0;
+  accent-color: var(--primary); cursor: pointer; background: transparent;
+}
+.scale-value { flex: none; width: 36px; text-align: right; font-size: 12.5px; font-weight: 650; font-variant-numeric: tabular-nums }
+.scale-controls .small-btn { flex: none; gap: 4px; padding: 0 7px; font-variant-numeric: tabular-nums }
+
+/* Shortcut rows */
+.key-controls { display: inline-flex; align-items: center; gap: 4px; flex: none }
+.key-btn { min-width: 104px; max-width: 152px; justify-content: center; font-weight: 650; letter-spacing: .01em }
+.key-btn.empty { color: var(--muted); font-weight: 550 }
+.key-btn[aria-pressed=true] {
+  border: 1px dashed var(--rec); color: var(--rec-ink); background: var(--rec-soft);
+  box-shadow: 0 0 0 2px var(--rec-soft);
+}
+.clear-key-btn { width: 26px; min-width: 26px; min-height: 26px; color: var(--muted) }
+.clear-key-btn:hover:not(:disabled) { color: var(--ink) }
+.clear-key-btn .icon { width: 13.5px; height: 13.5px }
+#reset-hotkeys[data-armed], #reset-hotkeys[data-armed]:hover {
+  color: var(--rec-ink); font-weight: 650; background: var(--rec-soft);
+}
+
+.about-footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 12px; padding: 8px 4px 0; border-top: 1px solid var(--line);
+}
+#app-version { font-weight: 600 }
+
+@media (forced-colors: active) {
+  .group-card {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .brand-mark {
+    forced-color-adjust: none;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .brand-mark i, .banner-dot {
+    forced-color-adjust: none;
+    background: Highlight;
+    border: 1px solid CanvasText;
+  }
+  .value-btn { border: 1px solid CanvasText }
+  .key-btn[aria-pressed=true] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border: 1px solid Highlight;
+    box-shadow: none;
+  }
+  .recording-banner { border: 2px solid Highlight }
+}

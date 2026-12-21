@@ -56,10 +56,15 @@ VIAddVersionKey "Comments" "Noknok — Offline Windows Screen Recorder (GIF, Web
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ; Run junction-safe cleanup via the app binary while preserving user recordings in Videos\Noknok.
   ${If} $UpdateMode <> 1
     ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
       !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
-      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup'
+      ${If} $DeleteAppDataCheckboxState = 1
+        ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup --purge-settings'
+      ${Else}
+        ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup'
+      ${EndIf}
       ClearErrors
     ${EndIf}
   ${EndIf}
@@ -68,6 +73,7 @@ VIAddVersionKey "Comments" "Noknok — Offline Windows Screen Recorder (GIF, Web
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Noknok"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Noknok"
     ClearErrors
   ${EndIf}
 !macroend
