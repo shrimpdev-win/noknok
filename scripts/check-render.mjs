@@ -402,6 +402,9 @@ class Page {
     await page.send('Log.enable');
     await page.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
     await page.send('Emulation.setFocusEmulationEnabled', {enabled: true});
+    // Windows Server CI runners disable OS animations by default (prefers-reduced-motion: reduce);
+    // force normal desktop motion so transition-gated checks (e.g. notice fade-out) stay deterministic.
+    await page.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'no-preference'}]});
     const loaded = new Promise(done => { page.onLoad = done; });
     await page.send('Page.navigate', {url: base + path});
     await Promise.race([loaded, sleep(15000)]);
