@@ -440,7 +440,7 @@ async function main() {
           // 1. ready-new (fresh defaults: autostart=false, desktop=false, browse enabled)
           await evalJs(`window.setupUpdate(${JSON.stringify({
             event: "init",
-            version: "0.2.0",
+            version: "0.2.1",
             installedVersion: null,
             upgrading: false,
             newerInstalled: false,
@@ -465,10 +465,10 @@ async function main() {
           assert.equal(await evalJs(`document.getElementById("pathHint").hidden`), true);
           assert.equal(await evalJs(`document.getElementById("path").value`), "D:\\Apps\\Noknok");
 
-          // 2. ready-upgrade (preserves existing choices, hides browse, shows v0.1.5 -> v0.2.0 + keep banner)
+          // 2. ready-upgrade (preserves existing choices, hides browse, shows v0.1.5 -> v0.2.1 + keep banner)
           await evalJs(`window.setupUpdate(${JSON.stringify({
             event: "init",
-            version: "0.2.0",
+            version: "0.2.1",
             installedVersion: "0.1.5",
             upgrading: true,
             newerInstalled: false,
@@ -483,7 +483,7 @@ async function main() {
           assert.equal(await evalJs(`document.getElementById("desktop").getAttribute("aria-checked")`), "true");
           assert.equal(await evalJs(`document.getElementById("upgradeBanner").hidden`), false);
           assert.equal(await evalJs(`document.getElementById("browse").hidden`), true);
-          assert.equal(await evalJs(`document.getElementById("version").textContent`), "v0.1.5 → v0.2.0");
+          assert.equal(await evalJs(`document.getElementById("version").textContent`), "v0.1.5 → v0.2.1");
           await checkState("upgrade");
 
           // 3. license modal (fetches /LICENSE offline)

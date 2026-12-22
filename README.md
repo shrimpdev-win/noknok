@@ -6,7 +6,7 @@
   <a href="https://shrimpdev.win/en/programs/noknok/"><img alt="Download on shrimpdev.win" src="https://img.shields.io/badge/Download-shrimpdev.win-e5484d?style=flat"></a>
   <a href="https://github.com/shrimpdev-win/noknok/actions/workflows/check.yml"><img alt="Checks" src="https://github.com/shrimpdev-win/noknok/actions/workflows/check.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0-1f6feb"></a>
-  <a href="https://shrimpdev.win/en/programs/noknok/"><img alt="Version v0.2.0" src="https://img.shields.io/badge/Version-v0.2.0-15803d"></a>
+  <a href="https://shrimpdev.win/en/programs/noknok/"><img alt="Version v0.2.1" src="https://img.shields.io/badge/Version-v0.2.1-15803d"></a>
   <img alt="Zero FFmpeg · Native Windows" src="https://img.shields.io/badge/Engine-Zero%20FFmpeg%20%C2%B7%20Native-18181b">
   <img alt="Rust · Tauri 2 · WGC · WASAPI" src="https://img.shields.io/badge/Stack-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20WGC-43556c">
   <img alt="Windows 10 / 11 x64" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078d4">
@@ -27,25 +27,26 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-light.png">
-  <img alt="Noknok v0.2.0 workflow: compact floating capsule and quick prefs, hidden-from-capture recording HUD, adjustable pill size, and instant 16:9 saved result card with copy, drag-to-attach, and trim" src="docs/screenshots/hero-light.png" width="100%">
+  <img alt="Noknok v0.2.1 workflow: compact floating capsule and quick prefs, hidden-from-capture recording HUD, adjustable pill size, and instant 16:9 saved result card with copy, drag-to-attach, and trim" src="docs/screenshots/hero-light.png" width="100%">
 </picture>
 
 ---
 
-## What's New in v0.2.0
+## What's New in v0.2.1
 
-Noknok v0.2.0 re-architects the floating desktop shell, docking ergonomics, and Windows installer from the ground up:
+Noknok v0.2.1 builds on the v0.2.0 shell overhaul with bulletproof legacy upgrade migration:
 
+- **Automatic `currentUser` → `perMachine` Migration** — Detects legacy per-user installs (`v0.1.0`–`v0.1.2` under `%LOCALAPPDATA%\Noknok`), gracefully closes running legacy instances, migrates cleanly into `C:\Program Files\Noknok`, removes stale per-user Start Menu/Desktop shortcuts and `HKCU` registry entries, and carries over your existing recordings, settings, and autostart/desktop shortcut preferences.
 - **Two-Window Zero-Flicker Capsule (`pill` + `popover`)** — Splits the permanently passive 42px capsule bar (`WS_EX_NOACTIVATE`) from a pre-warmed owned popover canvas (`308px` card) with a native Win32 right-click menu, eliminating resize jitter, top-edge sinking, and drag Z-order drops.
 - **3-Side Screen Edge Dock (`Left · Right · Top`)** — In **Screen edge** mode, drag the capsule within 18px of the left, right, or top monitor edge to dock flush into a crisp 4×4 supersampled native handle (`NoknokEdgeTab`) that expands smoothly on hover; capsules left anywhere else stay put and never auto-hide unexpectedly.
 - **Adjustable Pill Size (`65%` – `125%`)** — Resize the capsule smoothly via `Ctrl` + mouse wheel over the bar, the mini popover `−` / `100%` / `+` row, the native right-click menu presets, or the **Settings** slider. Popovers and Settings always stay crisp at 100%.
-- **Gen-3 Modern Custom WebView2 Setup (`Noknok_0.2.0_x64-setup.exe`)** — A PerMonitorV2 DPI-aware, dark/light-adaptive 4-language setup wizard featuring Studio Aperture artwork, SHA-256 + NTFS `FileId` payload verification, lossless in-place upgrades preserving your recordings and settings, and automatic raw NSIS fallback when WebView2 is absent.
+- **Gen-3 Modern Custom WebView2 Setup (`Noknok_0.2.1_x64-setup.exe`)** — A PerMonitorV2 DPI-aware, dark/light-adaptive 4-language setup wizard featuring Studio Aperture artwork, SHA-256 + NTFS `FileId` payload verification, lossless in-place upgrades preserving your recordings and settings, and automatic raw NSIS fallback when WebView2 is absent.
 
 ---
 
 ## Download and Install
 
-Official Windows 10 (2004+) / 11 (x64) installers (`Noknok_0.2.0_x64-setup.exe`) and SHA-256 verification digests are distributed exclusively on the official **shrimpdev.win** download page (**no binary installers are attached to GitHub Releases**):
+Official Windows 10 (2004+) / 11 (x64) installers (`Noknok_0.2.1_x64-setup.exe`) and SHA-256 verification digests are distributed exclusively on the official **shrimpdev.win** download page (**no binary installers are attached to GitHub Releases**):
 
 - **English**: [**Download Noknok on shrimpdev.win**](https://shrimpdev.win/en/programs/noknok/)
 - **한국어**: [**개발새우(shrimpdev.win)에서 Noknok 내려받기**](https://shrimpdev.win/ko/programs/noknok/)
@@ -103,7 +104,7 @@ Manage recording formats, target file sizes, frame rates, save folder, audio inp
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.png">
-  <img alt="Noknok v0.2.0 Settings window showing recording files, audio, shortcuts, 3-side edge dock, and adjustable pill size" src="docs/screenshots/settings-light.png" width="100%">
+  <img alt="Noknok v0.2.1 Settings window showing recording files, audio, shortcuts, 3-side edge dock, and adjustable pill size" src="docs/screenshots/settings-light.png" width="100%">
 </picture>
 
 ### Gen-3 Modern Custom WebView2 Setup
@@ -113,7 +114,7 @@ PerMonitorV2 DPI-aware, dark/light-adaptive 4-language Windows installer with St
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/setup-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/setup-light.png">
-    <img alt="Noknok v0.2.0 Modern Custom WebView2 Setup wizard" src="docs/screenshots/setup-light.png" width="420">
+    <img alt="Noknok v0.2.1 Modern Custom WebView2 Setup wizard" src="docs/screenshots/setup-light.png" width="420">
   </picture>
 </p>
 

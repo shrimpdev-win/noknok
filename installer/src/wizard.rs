@@ -143,13 +143,12 @@ struct InitialState {
 impl InitialState {
     fn detect() -> Self {
         let existing = platform::detect_existing();
-        let installed_version = existing.version;
-        let upgrading = installed_version.is_some();
+        let installed_version = existing.version.clone();
+        let upgrading = existing.is_upgrade();
         let newer_installed =
             payload::newer_installed(installed_version.as_deref(), env!("CARGO_PKG_VERSION"));
         let install_dir = existing
-            .install_dir
-            .or_else(platform::default_install_dir)
+            .target_install_dir(platform::default_install_dir())
             .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\Noknok"));
         // Fresh installs default to opt-in (false); upgrades preserve existing choices.
         let autostart = upgrading && platform::existing_autostart();

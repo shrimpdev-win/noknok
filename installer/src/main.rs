@@ -51,7 +51,7 @@ mod tests {
             "perMachine"
         );
         assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.0");
+        assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.1");
 
         let manifest = include_str!("../setup.manifest");
         assert!(manifest.contains("level=\"requireAdministrator\""));

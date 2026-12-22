@@ -19,7 +19,7 @@ Noknok uses a single install scope, **machine-wide (`perMachine`)**, for both th
 
 > [!NOTE]
 > **Migrating existing `currentUser` installations**
-> When deploying the `perMachine` version to PCs that previously installed Noknok in `currentUser` mode under `%LOCALAPPDATA%\Noknok`, uninstall the existing per-user installation first and then deploy the `perMachine` package to avoid duplicate entries.
+> Starting with `v0.2.1`, the NSIS / Modern Custom Setup executable (`Noknok_0.2.1_x64-setup.exe`, both interactive and `/S` silent mode) automatically detects legacy `currentUser` installations under `%LOCALAPPDATA%\Noknok`, stops running legacy instances, removes the per-user copy and stale Start Menu/Desktop shortcuts & `HKCU` entries while preserving settings and recordings, and migrates cleanly to `C:\Program Files\Noknok`. For MSI-only SCCM/Intune deployments running as `SYSTEM`, uninstall any existing per-user installation first to avoid duplicate entries.
 
 ---
 
@@ -31,15 +31,15 @@ Run with administrative privileges (SYSTEM or an elevated administrator).
 
 - **Silent install (with logging)**:
   ```cmd
-  msiexec /i "Noknok_0.2.0_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-install.log"
+  msiexec /i "Noknok_0.2.1_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-install.log"
   ```
 - **Silent install to a custom path**:
   ```cmd
-  msiexec /i "Noknok_0.2.0_x64_ko-KR.msi" INSTALLDIR="C:\Program Files\Noknok" /qn /norestart
+  msiexec /i "Noknok_0.2.1_x64_ko-KR.msi" INSTALLDIR="C:\Program Files\Noknok" /qn /norestart
   ```
 - **Silent uninstall (by MSI file)**:
   ```cmd
-  msiexec /x "Noknok_0.2.0_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-uninstall.log"
+  msiexec /x "Noknok_0.2.1_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-uninstall.log"
   ```
 - **Silent uninstall (by `ProductCode`)**:
   ```cmd
@@ -50,11 +50,11 @@ Run with administrative privileges (SYSTEM or an elevated administrator).
 
 - **Silent install**:
   ```cmd
-  "Noknok_0.2.0_x64-setup.exe" /S
+  "Noknok_0.2.1_x64-setup.exe" /S
   ```
 - **Silent install to a custom path** (`/D=` must be the last argument and must not be quoted):
   ```cmd
-  "Noknok_0.2.0_x64-setup.exe" /S /D=C:\Program Files\Noknok
+  "Noknok_0.2.1_x64-setup.exe" /S /D=C:\Program Files\Noknok
   ```
 - **Silent uninstall (removes temporary cache, recovery data, logs, and the `Run` autostart entry; keeps the user's `settings.json`)**:
   ```cmd

@@ -4,6 +4,15 @@ All notable changes to **Noknok** are documented in this file.
 
 Official Windows installers are distributed exclusively on **[shrimpdev.win](https://shrimpdev.win/en/programs/noknok/)**.
 
+## [0.2.1] - 2026-12-22
+
+### Fixed
+- **Seamless migration from legacy per-user (`currentUser`) installations (`v0.1.0`–`v0.1.2`) to `perMachine`**:
+  - Expanded multi-scope installer detection in `Noknok_0.2.1_x64-setup.exe` across `HKLM` (64-bit `shrimpdev` and legacy `Noknok` publisher NSIS/WiX keys), `HKCU` (64-bit & 32-bit `Uninstall\Noknok`, `Software\Noknok\Noknok`, `Software\shrimpdev\Noknok`, and WiX keys), and direct `%LOCALAPPDATA%\Noknok` filesystem fallback.
+  - Legacy `currentUser`-only installations now enter **Upgrade mode** (`v0.1.x → v0.2.1`), preserve existing autostart and desktop shortcut choices, and cleanly migrate into `C:\Program Files\Noknok` (never installing `perMachine` into `%LOCALAPPDATA%\Noknok`). Downgrade protection (`1638`) now compares against the highest installed SemVer across both scopes.
+  - Before installing, the setup builder (in both interactive GUI and silent `/S` modes) gracefully stops any running `noknok.exe` matching the exact canonicalized executable path (`QueryFullProcessImageNameW` + `WM_CLOSE` with wait before fallback termination), runs the validated non-reparse legacy `uninstall.exe /S /UPDATE _?=<legacy_dir>` synchronously while preserving `%APPDATA%\win.shrimpdev.noknok` settings and `%USERPROFILE%\Videos\Noknok` recordings, removes only known Noknok binaries/license files (reparse-point-safe and non-recursive), cleans stale `HKCU` and legacy `HKLM\Software\Noknok` registry keys, deletes stale per-user Start Menu (`FOLDERID_Programs\Noknok.lnk`) and Desktop (`FOLDERID_Desktop\Noknok.lnk`, including OneDrive Desktop) shortcuts, and updates `HKCU\...\Run\Noknok` + clears `StartupApproved\Run\Noknok`.
+  - Added defense-in-depth `NSIS_HOOK_PREINSTALL` and `NSIS_HOOK_POSTINSTALL` migration hooks in `src-tauri/installer-languages.nsh` so raw NSIS fallback and direct NSIS invocations also remove legacy `currentUser` copies and repoint autostart entries.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

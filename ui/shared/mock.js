@@ -641,7 +641,7 @@ export async function command(name, args = {}, emit, source) {
       return structuredClone(snapshot);
     case 'get_app_info':
       return {
-        version: '0.2.0',
+        version: '0.2.1',
         logsDir: 'C:\\Users\\me\\AppData\\Local\\win.shrimpdev.noknok\\logs',
         defaultSaveDir: 'C:\\Users\\me\\Videos\\Noknok'
       };

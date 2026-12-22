@@ -6,7 +6,7 @@
   <a href="https://shrimpdev.win/ko/programs/noknok/"><img alt="개발새우에서 다운로드" src="https://img.shields.io/badge/Download-shrimpdev.win-e5484d?style=flat"></a>
   <a href="https://github.com/shrimpdev-win/noknok/actions/workflows/check.yml"><img alt="Checks" src="https://github.com/shrimpdev-win/noknok/actions/workflows/check.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0-1f6feb"></a>
-  <a href="https://shrimpdev.win/ko/programs/noknok/"><img alt="버전 v0.2.0" src="https://img.shields.io/badge/Version-v0.2.0-15803d"></a>
+  <a href="https://shrimpdev.win/ko/programs/noknok/"><img alt="버전 v0.2.1" src="https://img.shields.io/badge/Version-v0.2.1-15803d"></a>
   <img alt="Zero FFmpeg · Native Windows" src="https://img.shields.io/badge/Engine-Zero%20FFmpeg%20%C2%B7%20Native-18181b">
   <img alt="Rust · Tauri 2 · WGC · WASAPI" src="https://img.shields.io/badge/Stack-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20WGC-43556c">
   <img alt="Windows 10 / 11 x64" src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078d4">
@@ -27,25 +27,26 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-light.png">
-  <img alt="Noknok v0.2.0 워크플로우: 초소형 플로팅 알약과 빠른 설정 팝오버, 녹화 제외 HUD, 알약 크기 조절, 정지 즉시 저장되는 16:9 결과 카드" src="docs/screenshots/hero-light.png" width="100%">
+  <img alt="Noknok v0.2.1 워크플로우: 초소형 플로팅 알약과 빠른 설정 팝오버, 녹화 제외 HUD, 알약 크기 조절, 정지 즉시 저장되는 16:9 결과 카드" src="docs/screenshots/hero-light.png" width="100%">
 </picture>
 
 ---
 
-## v0.2.0 주요 업데이트
+## v0.2.1 주요 업데이트
 
-Noknok v0.2.0은 플로팅 데스크톱 셸, 화면 가장자리 도킹, 크기 조절, Windows 설치 경험을 전면 리뉴얼했습니다:
+Noknok v0.2.1은 v0.2.0의 셸 전면 리뉴얼에 더해 레거시 사용자 설치본의 무중단 업그레이드 마이그레이션을 완벽하게 보강했습니다:
 
+- **레거시 사용자 설치본(`currentUser`) 자동 마이그레이션** — 과거 `%LOCALAPPDATA%\Noknok`에 설치된 `v0.1.0`~`v0.1.2` 사용자 설치본을 자동 감지해 실행 중인 구버전을 안전하게 종료하고, 기존 녹화 파일·설정·자동 시작/바탕화면 바로가기 선택을 그대로 유지한 채 `C:\Program Files\Noknok` (`perMachine`)으로 깔끔하게 이전합니다(중복 시작 메뉴·바탕화면 바로가기 및 구 레지스트리 자동 정리).
 - **2-창 무깜빡임 캡슐 아키텍처 (`pill` + `popover`)** — 42px 고정 높이의 비활성 플로팅 알약(`WS_EX_NOACTIVATE`)과 사전 예열된 독립 팝오버 캔버스(`308px` 카드), 네이티브 Win32 우클릭 메뉴를 분리해 상태 전환 시 창 떨림, 위쪽 밀림, 드래그 Z-순서 깔림을 근본적으로 해소했습니다.
 - **3면 가장자리 도킹 (`왼쪽 · 오른쪽 · 위쪽`)** — **가장자리** 표시 모드에서 알약을 모니터 왼쪽·오른쪽·위쪽 가장자리 18px 이내로 끌어다 놓으면 4×4 슈퍼샘플링 네이티브 탭(`NoknokEdgeTab`)으로 깔끔하게 접히며, 마우스를 올리면 부드럽게 펼쳐집니다. 화면 안쪽에 둔 알약은 멋대로 숨지 않고 제자리에 유지됩니다.
 - **알약 크기 자유 조절 (`65%` ~ `125%`)** — 알약 위에서 `Ctrl` + 마우스 휠, 미니 팝오버의 `−` / `100%` / `+` 버튼, 우클릭 네이티브 메뉴 프리셋, **설정** 창 슬라이더 4곳이 즉시 동기화됩니다. 팝오버와 설정 창은 언제나 100% 선명한 크기로 유지됩니다.
-- **3세대 모던 커스텀 WebView2 설치기 (`Noknok_0.2.0_x64-setup.exe`)** — PerMonitorV2 고해상도 DPI 및 라이트·다크 자동 대응, 4개 국어 즉시 전환, Studio Aperture 아트워크, SHA-256 + NTFS `FileId` 무결성 검증, 기존 녹화물과 설정을 그대로 보존하는 무손실 업그레이드, WebView2 미설치 환경 자동 NSIS 폴백을 지원합니다.
+- **3세대 모던 커스텀 WebView2 설치기 (`Noknok_0.2.1_x64-setup.exe`)** — PerMonitorV2 고해상도 DPI 및 라이트·다크 자동 대응, 4개 국어 즉시 전환, Studio Aperture 아트워크, SHA-256 + NTFS `FileId` 무결성 검증, 기존 녹화물과 설정을 그대로 보존하는 무손실 업그레이드, WebView2 미설치 환경 자동 NSIS 폴백을 지원합니다.
 
 ---
 
 ## 다운로드 및 설치
 
-공식 Windows 10 (2004+) / 11 (x64) 설치 파일(`Noknok_0.2.0_x64-setup.exe`)과 SHA-256 검증 값은 공식 **개발새우(shrimpdev.win)** 페이지에서만 배포합니다 (**GitHub Releases에는 설치 파일 바이너리를 첨부하지 않습니다**):
+공식 Windows 10 (2004+) / 11 (x64) 설치 파일(`Noknok_0.2.1_x64-setup.exe`)과 SHA-256 검증 값은 공식 **개발새우(shrimpdev.win)** 페이지에서만 배포합니다 (**GitHub Releases에는 설치 파일 바이너리를 첨부하지 않습니다**):
 
 - **한국어**: [**개발새우(shrimpdev.win)에서 Noknok 내려받기**](https://shrimpdev.win/ko/programs/noknok/)
 - **English**: [**Download Noknok on shrimpdev.win**](https://shrimpdev.win/en/programs/noknok/)
@@ -103,7 +104,7 @@ Noknok v0.2.0은 플로팅 데스크톱 셸, 화면 가장자리 도킹, 크기 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.png">
-  <img alt="Noknok v0.2.0 설정 창: 녹화 파일, 소리, 단축키, 3면 가장자리 도킹 및 알약 크기 조절" src="docs/screenshots/settings-light.png" width="100%">
+  <img alt="Noknok v0.2.1 설정 창: 녹화 파일, 소리, 단축키, 3면 가장자리 도킹 및 알약 크기 조절" src="docs/screenshots/settings-light.png" width="100%">
 </picture>
 
 ### 3세대 모던 커스텀 WebView2 설치 마법사
@@ -113,7 +114,7 @@ PerMonitorV2 고해상도 DPI 및 라이트·다크 테마 자동 추적을 지�
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/setup-ko-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/setup-ko-light.png">
-    <img alt="Noknok v0.2.0 모던 커스텀 WebView2 설치 마법사" src="docs/screenshots/setup-ko-light.png" width="420">
+    <img alt="Noknok v0.2.1 모던 커스텀 WebView2 설치 마법사" src="docs/screenshots/setup-ko-light.png" width="420">
   </picture>
 </p>
 

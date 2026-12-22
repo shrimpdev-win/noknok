@@ -103,9 +103,17 @@ impl InstallState {
                 }
                 let (mut dir, image) = stage_and_verify()?;
                 progress(Stage::Install);
+                let existing = platform::detect_existing();
+                let effective_dir = target_dir
+                    .clone()
+                    .or_else(|| existing.target_install_dir(platform::default_install_dir()));
+                // Gracefully stop running legacy/target noknok.exe and remove any legacy
+                // currentUser install BEFORE spawning the perMachine NSIS payload.
+                platform::cleanup_legacy_per_user(effective_dir.as_deref());
+
                 let mut command = Command::new(dir.payload_path());
                 command.current_dir(dir.path()).args(["/S", "/NS"]);
-                if upgraded || platform::installed_version().is_some() {
+                if upgraded || existing.is_upgrade() {
                     command.arg("/UPDATE");
                 }
                 if let Some(ref custom) = target_dir {
@@ -221,23 +229,11 @@ impl HeadlessArgs {
 }
 
 pub fn newer_installed(installed: Option<&str>, candidate: &str) -> bool {
-    fn components(s: &str) -> Option<[u32; 4]> {
-        let mut parts = [0; 4];
-        let core = s
-            .trim()
-            .trim_start_matches(['v', 'V'])
-            .split(['-', '+'])
-            .next()?;
-        if core.is_empty() {
-            return None;
-        }
-        for (i, num) in core.split('.').enumerate() {
-            *parts.get_mut(i)? = num.parse().ok()?;
-        }
-        Some(parts)
-    }
     matches!(
-        (installed.and_then(components), components(candidate)),
+        (
+            installed.and_then(platform::parse_version),
+            platform::parse_version(candidate),
+        ),
         (Some(old), Some(new)) if old > new
     )
 }
@@ -288,13 +284,12 @@ fn stage_and_verify() -> Result<(TempDir, std::fs::File), Failure> {
     Ok((dir, image))
 }
 
-fn spawn_nsis(nsis_args: &[&str], install_dir: Option<&Path>) -> Result<i32, Failure> {
-    if let Some(custom) = install_dir {
-        if !platform::validate_install_dir(custom) {
-            return Err(Failure::InvalidArgs);
-        }
-    }
-    let (mut dir, image) = stage_and_verify()?;
+fn spawn_staged_nsis(
+    mut dir: TempDir,
+    image: std::fs::File,
+    nsis_args: &[&str],
+    install_dir: Option<&Path>,
+) -> Result<i32, Failure> {
     let mut command = Command::new(dir.payload_path());
     command.current_dir(dir.path()).args(nsis_args);
     if let Some(custom) = install_dir {
@@ -309,18 +304,100 @@ fn spawn_nsis(nsis_args: &[&str], install_dir: Option<&Path>) -> Result<i32, Fai
     Ok(status.code().unwrap_or(1603))
 }
 
-fn run_silent(args: HeadlessArgs) -> Result<i32, Failure> {
+fn spawn_nsis(nsis_args: &[&str], install_dir: Option<&Path>) -> Result<i32, Failure> {
+    if let Some(custom) = install_dir {
+        if !platform::validate_install_dir(custom) {
+            return Err(Failure::InvalidArgs);
+        }
+    }
+    let (dir, image) = stage_and_verify()?;
+    spawn_staged_nsis(dir, image, nsis_args, install_dir)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SilentPlan {
+    nsis_args: Vec<&'static str>,
+    apply_shortcuts_desktop: Option<bool>,
+    apply_autostart: Option<bool>,
+}
+
+fn plan_silent_migration(
+    args: &HeadlessArgs,
+    had_legacy_per_user: bool,
+    is_upgrade: bool,
+    prev_autostart: bool,
+    prev_desktop: bool,
+) -> SilentPlan {
+    let manage_shortcuts =
+        !args.no_shortcuts && (args.desktop_shortcut.is_some() || had_legacy_per_user);
     let mut nsis_args = vec!["/S"];
-    if args.no_shortcuts || args.desktop_shortcut.is_some() {
+    if args.no_shortcuts || manage_shortcuts {
         nsis_args.push("/NS");
     }
-    if args.update_mode || platform::installed_version().is_some() {
+    if args.update_mode || is_upgrade {
         nsis_args.push("/UPDATE");
     }
     if args.relaunch {
         nsis_args.push("/R");
     }
-    let code = spawn_nsis(&nsis_args, args.install_dir.as_deref())?;
+    let apply_shortcuts_desktop = if manage_shortcuts {
+        Some(args.desktop_shortcut.unwrap_or(prev_desktop))
+    } else {
+        None
+    };
+    let apply_autostart = match args.autostart {
+        Some(explicit) => Some(explicit),
+        None if prev_autostart => Some(true),
+        None => None,
+    };
+    SilentPlan {
+        nsis_args,
+        apply_shortcuts_desktop,
+        apply_autostart,
+    }
+}
+
+fn resolve_silent_install_dir<'a>(
+    args_dir: Option<&'a Path>,
+    per_machine_dir: Option<&'a Path>,
+) -> Option<&'a Path> {
+    args_dir.or(per_machine_dir)
+}
+
+fn run_silent(args: HeadlessArgs) -> Result<i32, Failure> {
+    if let Some(ref custom) = args.install_dir {
+        if !platform::validate_install_dir(custom) {
+            return Err(Failure::InvalidArgs);
+        }
+    }
+    // Capture existing installation state & user autostart/desktop preferences BEFORE cleanup.
+    let existing = platform::detect_existing();
+    let had_legacy_per_user = existing.has_legacy_per_user();
+    let prev_autostart = platform::existing_autostart();
+    let prev_desktop = platform::existing_desktop_shortcut();
+
+    // Stage and verify payload (including downgrade check) BEFORE mutating any legacy install.
+    let (dir, image) = stage_and_verify()?;
+
+    // Preserve a detected custom perMachine install dir (including legacy HKLM\Software\Noknok\Noknok)
+    // across silent `/S` upgrades even after cleanup removes the stale HKLM vendor key.
+    let nsis_install_dir = resolve_silent_install_dir(
+        args.install_dir.as_deref(),
+        existing.per_machine_dir.as_deref(),
+    );
+    let effective_dir = nsis_install_dir
+        .map(Path::to_path_buf)
+        .or_else(platform::default_install_dir);
+    platform::cleanup_legacy_per_user(effective_dir.as_deref());
+
+    let plan = plan_silent_migration(
+        &args,
+        had_legacy_per_user,
+        existing.is_upgrade(),
+        prev_autostart,
+        prev_desktop,
+    );
+    let code = spawn_staged_nsis(dir, image, &plan.nsis_args, nsis_install_dir)?;
     if code != 0 {
         return Ok(code);
     }
@@ -328,18 +405,17 @@ fn run_silent(args: HeadlessArgs) -> Result<i32, Failure> {
         platform::installed_exe()
             .filter(|p| p.is_file())
             .or_else(|| {
-                args.install_dir
-                    .as_ref()
+                nsis_install_dir
                     .map(|d| d.join(platform::MAIN_EXE))
                     .filter(|p| p.is_file())
             })
             .ok_or(Failure::Options)
     };
-    if let Some(desktop) = args.desktop_shortcut {
+    if let Some(desktop) = plan.apply_shortcuts_desktop {
         let exe = resolve_exe()?;
         platform::apply_shortcuts(&exe, desktop).map_err(|_| Failure::Options)?;
     }
-    if let Some(auto) = args.autostart {
+    if let Some(auto) = plan.apply_autostart {
         let exe = resolve_exe()?;
         platform::set_autostart(&exe, auto).map_err(|_| Failure::Options)?;
     }
@@ -375,14 +451,70 @@ mod tests {
 
     #[test]
     fn never_downgrade_a_newer_installation() {
-        assert!(newer_installed(Some("0.10.0"), "0.2.0"));
-        assert!(newer_installed(Some("0.2.1"), "0.2.0"));
-        assert!(newer_installed(Some("v0.2.0.1"), "0.2.0"));
-        assert!(!newer_installed(Some("0.2.0"), "0.2.0"));
-        assert!(!newer_installed(Some("0.2.0.0"), "0.2.0"));
-        assert!(!newer_installed(Some("0.1.5"), "0.2.0"));
-        assert!(!newer_installed(None, "0.2.0"));
+        assert!(newer_installed(Some("0.10.0"), "0.2.1"));
+        assert!(newer_installed(Some("0.2.2"), "0.2.1"));
+        assert!(newer_installed(Some("v0.2.1.1"), "0.2.1"));
+        assert!(!newer_installed(Some("0.2.1"), "0.2.1"));
+        assert!(!newer_installed(Some("0.2.1.0"), "0.2.1"));
+        assert!(!newer_installed(Some("0.2.0"), "0.2.1"));
+        assert!(!newer_installed(Some("0.1.5"), "0.2.1"));
+        assert!(!newer_installed(None, "0.2.1"));
         assert_eq!(Failure::Newer.code(), 1638);
+    }
+
+    #[test]
+    fn silent_migration_preserves_legacy_choices_unless_overridden() {
+        // Legacy per-user install with plain `/S`: preserves desktop & autostart, recreates Start Menu.
+        let plain = HeadlessArgs::default();
+        let migrated_on = plan_silent_migration(&plain, true, true, true, true);
+        assert_eq!(migrated_on.nsis_args, vec!["/S", "/NS", "/UPDATE"]);
+        assert_eq!(migrated_on.apply_shortcuts_desktop, Some(true));
+        assert_eq!(migrated_on.apply_autostart, Some(true));
+
+        let migrated_off = plan_silent_migration(&plain, true, true, false, false);
+        assert_eq!(migrated_off.nsis_args, vec!["/S", "/NS", "/UPDATE"]);
+        assert_eq!(migrated_off.apply_shortcuts_desktop, Some(false));
+        assert_eq!(migrated_off.apply_autostart, None);
+
+        // Explicit flags override prior legacy preferences.
+        let override_args = HeadlessArgs {
+            autostart: Some(false),
+            desktop_shortcut: Some(false),
+            ..Default::default()
+        };
+        let overridden = plan_silent_migration(&override_args, true, true, true, true);
+        assert_eq!(overridden.nsis_args, vec!["/S", "/NS", "/UPDATE"]);
+        assert_eq!(overridden.apply_shortcuts_desktop, Some(false));
+        assert_eq!(overridden.apply_autostart, Some(false));
+
+        // `/S /NS` suppresses shortcut creation even during legacy migration.
+        let no_shortcuts = HeadlessArgs {
+            no_shortcuts: true,
+            ..Default::default()
+        };
+        let ns_plan = plan_silent_migration(&no_shortcuts, true, true, true, true);
+        assert_eq!(ns_plan.nsis_args, vec!["/S", "/NS", "/UPDATE"]);
+        assert_eq!(ns_plan.apply_shortcuts_desktop, None);
+        assert_eq!(ns_plan.apply_autostart, Some(true));
+
+        // Fresh install with plain `/S` lets NSIS handle default shortcuts.
+        let fresh = plan_silent_migration(&plain, false, false, false, false);
+        assert_eq!(fresh.nsis_args, vec!["/S"]);
+        assert_eq!(fresh.apply_shortcuts_desktop, None);
+        assert_eq!(fresh.apply_autostart, None);
+
+        // Silent custom-path perMachine preservation (e.g. legacy HKLM\Software\Noknok\Noknok).
+        let custom_pm = Path::new(r"D:\Tools\Noknok");
+        let explicit_d = Path::new(r"E:\Custom\Noknok");
+        assert_eq!(
+            resolve_silent_install_dir(None, Some(custom_pm)),
+            Some(custom_pm)
+        );
+        assert_eq!(
+            resolve_silent_install_dir(Some(explicit_d), Some(custom_pm)),
+            Some(explicit_d)
+        );
+        assert_eq!(resolve_silent_install_dir(None, None), None);
     }
 
     #[test]

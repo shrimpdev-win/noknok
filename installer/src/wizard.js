@@ -31,7 +31,7 @@
   let upgraded = false;
   let launching = false;
   let pathInvalid = false;
-  let appVersion = "0.2.0";
+  let appVersion = "0.2.1";
   let installedVersion = "";
   let paused = reduced.matches;
   let pendingInit = null;
@@ -248,7 +248,7 @@
       pendingInit = msg;
       return;
     }
-    appVersion = String(msg.version || "0.2.0");
+    appVersion = String(msg.version || "0.2.1");
     installedVersion = String(msg.installedVersion || "").trim();
     upgrading = Boolean(msg.upgrading || installedVersion);
     const badge = (upgrading && installedVersion

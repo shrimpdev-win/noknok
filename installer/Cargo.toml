@@ -2,7 +2,7 @@
 
 [package]
 name = "noknok-installer"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "GPL-3.0-only"
 authors = ["shrimpdev <shrimpdev001@gmail.com>"]
@@ -36,6 +36,7 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_System_Variant",

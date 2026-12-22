@@ -19,7 +19,7 @@ Noknok은 MSI(WiX)와 NSIS 설치 프로그램의 설치 범위를 모두 **컴�
 
 > [!NOTE]
 > **기존 `currentUser` 설치본 마이그레이션 안내**
-> 과거 `currentUser` 모드로 `%LOCALAPPDATA%\Noknok`에 설치된 PC에 `perMachine` 버전을 배포할 경우, 중복 항목 방지를 위해 기존 사용자 설치본을 먼저 제거한 뒤 `perMachine` 패키지를 배포하는 것을 권장합니다.
+> `v0.2.1`부터 NSIS / 모던 커스텀 설치기(`Noknok_0.2.1_x64-setup.exe`, 대화형 및 `/S` 무인 설치 모두 포함)는 과거 `%LOCALAPPDATA%\Noknok`에 설치된 `currentUser` 설치본을 자동으로 감지해 실행 중인 구버전을 종료하고, 기존 녹화물과 설정을 보존한 채 사용자 설치본·중복 바로가기·`HKCU` 키를 정리한 뒤 `C:\Program Files\Noknok`으로 깔끔하게 이전합니다. `SYSTEM` 계정으로 MSI만 단독 배포하는 SCCM/Intune 환경에서는 중복 항목 방지를 위해 기존 사용자 설치본을 먼저 제거한 뒤 배포하는 것을 권장합니다.
 
 ---
 
@@ -31,15 +31,15 @@ Noknok은 MSI(WiX)와 NSIS 설치 프로그램의 설치 범위를 모두 **컴�
 
 - **무인 설치 (로그 기록 포함)**:
   ```cmd
-  msiexec /i "Noknok_0.2.0_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-install.log"
+  msiexec /i "Noknok_0.2.1_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-install.log"
   ```
 - **설치 경로 지정 무인 설치**:
   ```cmd
-  msiexec /i "Noknok_0.2.0_x64_ko-KR.msi" INSTALLDIR="C:\Program Files\Noknok" /qn /norestart
+  msiexec /i "Noknok_0.2.1_x64_ko-KR.msi" INSTALLDIR="C:\Program Files\Noknok" /qn /norestart
   ```
 - **무인 제거 (MSI 파일 기준)**:
   ```cmd
-  msiexec /x "Noknok_0.2.0_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-uninstall.log"
+  msiexec /x "Noknok_0.2.1_x64_ko-KR.msi" /qn /norestart /L*v "%TEMP%\noknok-uninstall.log"
   ```
 - **무인 제거 (`ProductCode` 기준)**:
   ```cmd
@@ -50,11 +50,11 @@ Noknok은 MSI(WiX)와 NSIS 설치 프로그램의 설치 범위를 모두 **컴�
 
 - **무인 설치**:
   ```cmd
-  "Noknok_0.2.0_x64-setup.exe" /S
+  "Noknok_0.2.1_x64-setup.exe" /S
   ```
 - **설치 경로 지정 무인 설치** (`/D=`는 반드시 마지막 인자, 따옴표 없이 지정):
   ```cmd
-  "Noknok_0.2.0_x64-setup.exe" /S /D=C:\Program Files\Noknok
+  "Noknok_0.2.1_x64-setup.exe" /S /D=C:\Program Files\Noknok
   ```
 - **무인 제거 (임시 캐시·복구·로그 및 `Run` 자동 시작 항목 정리, 사용자 `settings.json` 보존)**:
   ```cmd

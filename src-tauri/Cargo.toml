@@ -1,6 +1,6 @@
 [package]
 name = "noknok"
-version = "0.2.0"
+version = "0.2.1"
 description = "Offline Windows screen recorder for GIF, WebP, and MP4"
 authors = ["shrimpdev <shrimpdev001@gmail.com>"]
 license = "GPL-3.0-only"
